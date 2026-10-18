@@ -1,0 +1,2138 @@
+引用.文件(./atl_ds.at);
+引用.文件(./atl_lexer.at);
+引用.文件(./atl_parser.at);
+引用.文件(./atl_semantic.at);
+
+引用.文件(./atl_ir_emit.at);
+引用.文件(./atl_cg_exit.at);
+引用.文件(./atl_ir_lower.at);
+引用.文件(./atl_codegen.at);
+引用.文件(./atl_runtime.at);
+引用.文件(./atl_assembler.at);
+引用.文件(./atl_linker.at);
+
+引用.文件(./atl_pro.at);
+
+设 g_argv0_dir = "";
+设 g_argv0 = "";
+设 g_内嵌运行时路径 = "";
+设 g_debug_mode = 0;
+设 g_pkg_paths = "";
+设 g_module_compile = 0;
+设 g_stream_mode = 0;
+设 g_check_mode = 0;
+设 g_module_decl_name = "";
+设 g_pro_on = 0;
+设 g_pro_conflict = 0;
+
+类 Atlv1编译器 {
+公开:
+声明 获取命令行(){
+如果(g_thunk_code == 0){ init_win32_thunk(); };
+设 fn = 系统.获取函数("kernel32.dll", "GetCommandLineW");
+write_u64(g_thunk_params, 0, 0);
+write_u64(g_thunk_params, 8, 0);
+write_u64(g_thunk_params, 16, 0);
+write_u64(g_thunk_params, 24, 0);
+write_u64(g_thunk_params, 32, 0);
+write_u64(g_thunk_params, 40, 0);
+write_u64(g_thunk_params, 48, 0);
+write_u64(g_thunk_params, 56, fn);
+返回值 内存.执行(g_thunk_code);
+};
+声明 读码点(addr, idx){
+设 lo = 内存.读字节(addr, idx * 2);
+设 hi = 内存.读字节(addr, idx * 2 + 1);
+返回值 lo + hi * 256;
+};
+声明 解析参数(cmdline_addr){
+创建 ArrayList:args;
+设 i = 0;
+设 maxlen = 4096;
+设 a0 = "";
+设 a0_dir_len = -1;
+设 i0 = 0;
+设 q0 = 读码点(cmdline_addr, 0);
+如果(q0 == 0x22){
+i0 = 1;
+循环(i0 < maxlen){
+设 c2 = 读码点(cmdline_addr, i0);
+如果(c2 == 0x22 || c2 == 0){ 跳出; };
+如果(c2 == 0x5C || c2 == 0x2F){ a0_dir_len = a0.长度() + 1; };
+a0 = a0 + 字符(c2);
+i0 = i0 + 1;
+};
+}否则{
+循环(i0 < maxlen){
+设 c2 = 读码点(cmdline_addr, i0);
+如果(c2 == 0x20 || c2 == 0){ 跳出; };
+如果(c2 == 0x5C || c2 == 0x2F){ a0_dir_len = a0.长度() + 1; };
+a0 = a0 + 字符(c2);
+i0 = i0 + 1;
+};
+};
+g_argv0 = a0;
+如果(a0_dir_len < 0){
+g_argv0_dir = "";
+}否则{
+g_argv0_dir = a0.子字符串(0, a0_dir_len);
+};
+设 first_char = 读码点(cmdline_addr, 0);
+如果(first_char == 0x22){
+i = 1;
+循环(i < maxlen){
+设 c = 读码点(cmdline_addr, i);
+如果(c == 0x22 || c == 0){ 跳出; };
+i = i + 1;
+};
+i = i + 1;
+}否则{
+循环(i < maxlen){
+设 c = 读码点(cmdline_addr, i);
+如果(c == 0x20 || c == 0){ 跳出; };
+i = i + 1;
+};
+};
+循环(i < maxlen){
+设 c = 读码点(cmdline_addr, i);
+如果(c == 0){ 跳出; };
+如果(c != 0x20){ 跳出; };
+i = i + 1;
+};
+循环(i < maxlen){
+设 c = 读码点(cmdline_addr, i);
+如果(c == 0){ 跳出; };
+如果(c == 0x20){ i = i + 1; 继续; };
+设 arg = "";
+设 in_quote = 0;
+循环(i < maxlen){
+设 ch = 读码点(cmdline_addr, i);
+如果(ch == 0){ 跳出; };
+如果(ch == 0x22){ in_quote = 1 - in_quote; i = i + 1; 继续; };
+如果(ch == 0x20 && in_quote == 0){ 跳出; };
+arg = arg + 字符(ch);
+i = i + 1;
+};
+args.添加(arg);
+};
+返回值 args;
+};
+声明 提取exe目录(){
+返回值 g_argv0_dir;
+};
+
+声明 释放内嵌运行时(){
+如果(g_内嵌运行时路径.长度() > 0){ 返回值 g_内嵌运行时路径; };
+如果(g_argv0.长度() == 0){ 返回值 "atl_rt.obj"; };
+设 自身 = g_argv0;
+设 sz = 文件大小(自身);
+如果(sz < 64){ 返回值 "atl_rt.obj"; };
+设 h = 打开文件(自身);
+如果(h == 0){ 返回值 "atl_rt.obj"; };
+设 buf = 分配(sz);
+读取字节(h, buf, sz);
+关闭文件(h);
+设 mo = sz - 16;
+如果(read_u32(buf, mo) != 0x4C465441){ 释放(buf); 返回值 "atl_rt.obj"; };
+设 off = read_u32(buf, mo + 4);
+设 len = read_u32(buf, mo + 8);
+如果(len <= 0 || off + len > sz){ 释放(buf); 返回值 "atl_rt.obj"; };
+设 临时 = 提取exe目录() + "_atl_rt_embedded.obj";
+设 wh = win_create_file(临时);
+如果(wh == 0){
+临时 = "_atl_rt_embedded.obj";
+wh = win_create_file(临时);
+};
+如果(wh == 0){ 释放(buf); 返回值 "atl_rt.obj"; };
+win_write_file(wh, buf + off, len);
+win_close_handle(wh);
+释放(buf);
+如果(g_debug_mode == 1){ 错误打印("[ATflash] 已从自身释放内嵌运行时 → " + 临时 + " (" + len + " B)"); };
+g_内嵌运行时路径 = 临时;
+返回值 临时;
+};
+声明 rt路径(){
+设 full = 提取exe目录() + "atl_rt.obj";
+设 hh = 打开文件(full);
+如果(hh != 0){ 关闭文件(hh); 返回值 full; };
+设 hc = 打开文件("atl_rt.obj");
+如果(hc != 0){ 关闭文件(hc); 返回值 "atl_rt.obj"; };
+返回值 释放内嵌运行时();
+};
+声明 匹配引用文件(src, i){
+如果(src.字节(i) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 1) != 0xBC){ 返回值 0; };
+如果(src.字节(i + 2) != 0x95){ 返回值 0; };
+如果(src.字节(i + 3) != 0xE7){ 返回值 0; };
+如果(src.字节(i + 4) != 0x94){ 返回值 0; };
+如果(src.字节(i + 5) != 0xA8){ 返回值 0; };
+如果(src.字节(i + 6) != 0x2E){ 返回值 0; };
+如果(src.字节(i + 7) != 0xE6){ 返回值 0; };
+如果(src.字节(i + 8) != 0x96){ 返回值 0; };
+如果(src.字节(i + 9) != 0x87){ 返回值 0; };
+如果(src.字节(i + 10) != 0xE4){ 返回值 0; };
+如果(src.字节(i + 11) != 0xBB){ 返回值 0; };
+如果(src.字节(i + 12) != 0xB6){ 返回值 0; };
+如果(src.字节(i + 13) != 0x28){ 返回值 0; };
+返回值 1;
+};
+声明 匹配模块导入(src, i){
+如果(src.字节(i) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 1) != 0xBC){ 返回值 0; };
+如果(src.字节(i + 2) != 0x95){ 返回值 0; };
+如果(src.字节(i + 3) != 0xE7){ 返回值 0; };
+如果(src.字节(i + 4) != 0x94){ 返回值 0; };
+如果(src.字节(i + 5) != 0xA8){ 返回值 0; };
+如果(src.字节(i + 6) != 0x2E){ 返回值 0; };
+如果(src.字节(i + 7) != 0xE6){ 返回值 0; };
+如果(src.字节(i + 8) != 0xA8){ 返回值 0; };
+如果(src.字节(i + 9) != 0xA1){ 返回值 0; };
+如果(src.字节(i + 10) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 11) != 0x9D){ 返回值 0; };
+如果(src.字节(i + 12) != 0x97){ 返回值 0; };
+如果(src.字节(i + 13) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 14) != 0xAF){ 返回值 0; };
+如果(src.字节(i + 15) != 0xBC){ 返回值 0; };
+如果(src.字节(i + 16) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 17) != 0x85){ 返回值 0; };
+如果(src.字节(i + 18) != 0xA5){ 返回值 0; };
+如果(src.字节(i + 19) != 0x28){ 返回值 0; };
+返回值 1;
+};
+声明 行首检查(src, i){
+设 j = i;
+循环(j > 0 && src.字节(j - 1) != 10){
+设 c = src.字节(j - 1);
+如果(c != 32 && c != 9){ 返回值 0; };
+j = j - 1;
+};
+返回值 1;
+};
+声明 码点长度(b){
+如果(b < 0x80){ 返回值 1; };
+如果((b & 0xE0) == 0xC0){ 返回值 2; };
+如果((b & 0xF0) == 0xE0){ 返回值 3; };
+返回值 4;
+};
+声明 字节长度(s){
+设 i = 0;
+循环(s.字节(i) != 0){ i = i + 1; };
+返回值 i;
+};
+声明 读码点utf8(src, pos){
+设 b = src.字节(pos);
+如果(b < 0x80){ 返回值 b; };
+如果((b & 0xE0) == 0xC0){
+设 b2 = src.字节(pos + 1);
+返回值 ((b & 0x1F) << 6) | (b2 & 0x3F);
+};
+如果((b & 0xF0) == 0xE0){
+设 b2 = src.字节(pos + 1);
+设 b3 = src.字节(pos + 2);
+返回值 ((b & 0x0F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+};
+设 b2 = src.字节(pos + 1);
+设 b3 = src.字节(pos + 2);
+设 b4 = src.字节(pos + 3);
+返回值 ((b & 0x07) << 18) | ((b2 & 0x3F) << 12) | ((b3 & 0x3F) << 6) | (b4 & 0x3F);
+};
+声明 路径拼接(dir, name){
+如果(字节长度(name) >= 2 && name.字节(1) == 58){ 返回值 name; };
+如果(字节长度(name) >= 1 && (name.字节(0) == 47 || name.字节(0) == 92)){ 返回值 name; };
+返回值 dir + name;
+};
+声明 取目录(path){
+设 last = -1;
+设 n = 字节长度(path);
+设 i = 0;
+循环(i < n){
+设 c = path.字节(i);
+如果(c == 47 || c == 92){ last = i; };
+i = i + 1;
+};
+如果(last < 0){ 返回值 "./"; };
+返回值 path.字节子串(0, last + 1);
+};
+ 声明 文件名(path){
+ 设 last = -1;
+ 设 n = 字节长度(path);
+ 设 i = 0;
+ 循环(i < n){
+ 设 c = path.字节(i);
+ 如果(c == 47 || c == 92){ last = i; };
+ i = i + 1;
+ };
+ 如果(last < 0){ 返回值 path; };
+ 返回值 path.字节子串(last + 1, n);
+ };
+声明 提取行(content, start, 末尾){
+创建 StringBuffer:out;
+设 line = 1;
+设 n = 字节长度(content);
+设 i = 0;
+循环(i < n && line <= 末尾){
+设 ls = i;
+循环(i < n && content.字节(i) != 10){ i = i + 1; };
+如果(i < n){ i = i + 1; };
+如果(line >= start){
+out.追加(content.字节子串(ls, i));
+};
+line = line + 1;
+};
+返回值 out.构建();
+};
+
+声明 引用边界是标识符(src, i){
+如果(i <= 0){ 返回值 0; };
+设 b = src.字节(i - 1);
+如果(b >= 0x80){ 返回值 1; };
+如果(b >= 48 && b <= 57){ 返回值 1; };
+如果(b >= 65 && b <= 90){ 返回值 1; };
+如果(b >= 97 && b <= 122){ 返回值 1; };
+如果(b == 95 || b == 36){ 返回值 1; };
+返回值 0;
+};
+声明 展开引用(src, base_dir, stack, depth){
+创建 StringBuffer:out;
+设 slen = 字节长度(src);
+设 i = 0;
+设 copy_start = 0;
+设 st = 0;
+循环(i < slen){
+设 b = src.字节(i);
+
+如果(st == 1){
+如果(b == 92 && i + 1 < slen){ i = i + 2; 继续; };
+如果(b == 34){ st = 0; };
+i = i + 1;
+继续;
+};
+如果(st == 2){
+如果(b == 92 && i + 1 < slen){ i = i + 2; 继续; };
+如果(b == 0xE2 && i + 2 < slen && src.字节(i + 1) == 0x80 && src.字节(i + 2) == 0x9D){ st = 0; i = i + 3; 继续; };
+i = i + 1;
+继续;
+};
+如果(st == 3){
+如果(b == 10){ st = 0; };
+i = i + 1;
+继续;
+};
+如果(st == 4){
+如果(b == 42 && i + 1 < slen && src.字节(i + 1) == 47){ st = 0; i = i + 2; 继续; };
+i = i + 1;
+继续;
+};
+
+如果(b == 34){ st = 1; i = i + 1; 继续; };
+如果(b == 0xE2 && i + 2 < slen && src.字节(i + 1) == 0x80 && src.字节(i + 2) == 0x9C){ st = 2; i = i + 3; 继续; };
+如果(b == 47 && i + 1 < slen && src.字节(i + 1) == 47){ st = 3; i = i + 2; 继续; };
+如果(b == 47 && i + 1 < slen && src.字节(i + 1) == 42){ st = 4; i = i + 2; 继续; };
+
+如果(引用边界是标识符(src, i) == 0 && i + 14 <= slen && 匹配引用文件(src, i)){
+out.追加(src.字节子串(copy_start, i));
+设 pos = i + 14;
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+设 path = "";
+如果(pos < slen && (src.字节(pos) == 34 || src.字节(pos) == 39)){
+设 quote = src.字节(pos);
+pos = pos + 1;
+循环(pos < slen && src.字节(pos) != quote){
+path = path + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+如果(pos < slen){ pos = pos + 1; };
+}否则{
+循环(pos < slen && src.字节(pos) != 91 && src.字节(pos) != 41 && src.字节(pos) != 32 && src.字节(pos) != 9){
+path = path + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+};
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+设 range_start = -1;
+设 range_end = -1;
+如果(pos < slen && src.字节(pos) == 91){
+pos = pos + 1;
+设 s = 0;
+循环(pos < slen && src.字节(pos) >= 48 && src.字节(pos) <= 57){ s = s * 10 + src.字节(pos) - 48; pos = pos + 1; };
+range_start = s;
+如果(pos < slen && src.字节(pos) == 126){ pos = pos + 1; };
+设 e = 0;
+循环(pos < slen && src.字节(pos) >= 48 && src.字节(pos) <= 57){ e = e * 10 + src.字节(pos) - 48; pos = pos + 1; };
+range_end = e;
+如果(pos < slen && src.字节(pos) == 93){ pos = pos + 1; };
+};
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+如果(pos >= slen || src.字节(pos) != 41){
+报错("[语法错误] 引用.文件() 缺少 ) (路径=" + path + ")");
+返回值 out.构建();
+};
+pos = pos + 1;
+如果(pos < slen && src.字节(pos) == 59){ pos = pos + 1; };
+设 full = 路径拼接(base_dir, path);
+
+如果(文件大小(full) <= 0){
+    如果(文件大小(path) > 0){ full = path; };
+};
+ 如果(depth >= 64){
+报错("[语义错误] 包含嵌套过深(超过 64 层): " + full);
+返回值 out.构建();
+};
+如果(stack.查找(full) >= 0){
+报错("[语义错误] 检测到循环包含: " + full);
+返回值 out.构建();
+};
+设 inc = 字节读取(full, 0, 67108864);
+如果(inc.长度 == 0){
+报错("[语义错误] 包含文件为空或不存在: " + full);
+返回值 out.构建();
+};
+如果(range_start > 0 && range_end > 0){
+inc = 提取行(inc, range_start, range_end);
+};
+stack.添加(full);
+设 rec = 展开引用(inc, 取目录(full), stack, depth + 1);
+stack.弹出();
+out.追加(rec);
+out.追加("\n");
+copy_start = pos;
+i = pos;
+继续;
+};
+i = i + 1;
+};
+out.追加(src.字节子串(copy_start, slen));
+返回值 out.构建();
+};
+声明 提取引子(src){
+创建 StringBuffer:out;
+设 slen = 字节长度(src);
+设 i = 0;
+循环(i < slen){
+如果(行首检查(src, i) && i + 12 <= slen &&
+src.字节(i) == 0xE5 && src.字节(i + 1) == 0x88 && src.字节(i + 2) == 0x9B &&
+src.字节(i + 3) == 0xE5 && src.字节(i + 4) == 0xBB && src.字节(i + 5) == 0xBA &&
+src.字节(i + 6) == 0xE5 && src.字节(i + 7) == 0xBC && src.字节(i + 8) == 0x95 &&
+src.字节(i + 9) == 0xE5 && src.字节(i + 10) == 0xAD && src.字节(i + 11) == 0x90){
+设 hook_start = i;
+设 pos = i + 12;
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+循环(pos < slen && src.字节(pos) != 40 && src.字节(pos) != 32 && src.字节(pos) != 9 && src.字节(pos) != 10){ pos = pos + 1; };
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+如果(pos < slen && src.字节(pos) == 40){
+设 d = 1;
+pos = pos + 1;
+循环(pos < slen && d > 0){
+如果(src.字节(pos) == 40){ d = d + 1; };
+如果(src.字节(pos) == 41){ d = d - 1; };
+pos = pos + 1;
+};
+};
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+如果(pos < slen && src.字节(pos) == 123){
+设 d = 1;
+pos = pos + 1;
+循环(pos < slen && d > 0){
+如果(src.字节(pos) == 123){ d = d + 1; };
+如果(src.字节(pos) == 125){ d = d - 1; };
+pos = pos + 1;
+};
+};
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+如果(pos < slen && src.字节(pos) == 59){ pos = pos + 1; };
+out.追加(src.字节子串(hook_start, pos));
+out.追加("\n");
+i = pos;
+}否则{
+i = i + 1;
+};
+};
+返回值 out.构建();
+};
+声明 展开模块导入(src, base_dir, stack, depth){
+创建 StringBuffer:out;
+设 slen = 字节长度(src);
+设 i = 0;
+设 copy_start = 0;
+循环(i < slen){
+如果(行首检查(src, i) && i + 20 <= slen && 匹配模块导入(src, i)){
+out.追加(src.字节子串(copy_start, i));
+设 pos = i + 20;
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+设 path = "";
+如果(pos < slen && (src.字节(pos) == 34 || src.字节(pos) == 39)){
+设 quote = src.字节(pos);
+pos = pos + 1;
+循环(pos < slen && src.字节(pos) != quote){
+path = path + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+如果(pos < slen){ pos = pos + 1; };
+}否则{
+循环(pos < slen && src.字节(pos) != 41 && src.字节(pos) != 32 && src.字节(pos) != 9){
+path = path + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+};
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+如果(pos >= slen || src.字节(pos) != 41){
+报错("[语法错误] 引用.模块导入() 缺少 ) (路径=" + path + ")");
+返回值 out.构建();
+};
+pos = pos + 1;
+如果(pos < slen && src.字节(pos) == 59){ pos = pos + 1; };
+设 full = 路径拼接(base_dir, path);
+
+如果(文件大小(full) <= 0){
+    如果(文件大小(path) > 0){ full = path; };
+};
+ 如果(g_module_compile == 1){
+  设 meta_path = full + ".atmeta";
+  如果(文件大小(meta_path) <= 0 && full.长度() > 3 && full.以结束(".at")){
+   设 stem = full.子字符串(0, full.长度() - 3);
+   设 c2 = stem + ".obj.atmeta";
+   如果(文件大小(c2) > 0){ meta_path = c2; }
+   又如果(文件大小(stem + ".atmeta") > 0){ meta_path = stem + ".atmeta"; };
+  };
+  如果(文件大小(meta_path) > 0){
+   out.追加(src.字节子串(i, pos));
+   copy_start = pos;
+   i = pos;
+   继续;
+  };
+ };
+如果(depth >= 64){
+报错("[语义错误] 模块导入嵌套过深(超过 64 层): " + full);
+返回值 out.构建();
+};
+如果(stack.查找(full) >= 0){
+报错("[语义错误] 检测到循环模块导入: " + full);
+返回值 out.构建();
+};
+设 hh = 打开文件(full);
+如果(hh == 0){
+错误打印("警告~ [警告] 模块导入文件不存在: " + full + " —— 才、才不是担心欧尼酱,只是顺便一说");
+out.追加(src.字节子串(i, pos));
+copy_start = pos;
+i = pos;
+继续;
+};
+关闭文件(hh);
+设 inc = 字节读取(full, 0, 67108864);
+stack.添加(full);
+
+设 rec = 展开模块导入(inc, 取目录(full), stack, depth + 1);
+stack.弹出();
+out.追加(rec);
+out.追加("\n");
+copy_start = pos;
+i = pos;
+继续;
+};
+i = i + 1;
+};
+out.追加(src.字节子串(copy_start, slen));
+返回值 out.构建();
+};
+声明 匹配包导入(src, i){
+如果(src.字节(i) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 1) != 0xBC){ 返回值 0; };
+如果(src.字节(i + 2) != 0x95){ 返回值 0; };
+如果(src.字节(i + 3) != 0xE7){ 返回值 0; };
+如果(src.字节(i + 4) != 0x94){ 返回值 0; };
+如果(src.字节(i + 5) != 0xA8){ 返回值 0; };
+如果(src.字节(i + 6) != 0x2E){ 返回值 0; };
+如果(src.字节(i + 7) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 8) != 0x8C){ 返回值 0; };
+如果(src.字节(i + 9) != 0x85){ 返回值 0; };
+如果(src.字节(i + 10) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 11) != 0xAF){ 返回值 0; };
+如果(src.字节(i + 12) != 0xBC){ 返回值 0; };
+如果(src.字节(i + 13) != 0xE5){ 返回值 0; };
+如果(src.字节(i + 14) != 0x85){ 返回值 0; };
+如果(src.字节(i + 15) != 0xA5){ 返回值 0; };
+如果(src.字节(i + 16) != 0x28){ 返回值 0; };
+返回值 1;
+};
+声明 包名禁用(name){
+如果(name == "网络" || name == "进程" || name == "同步" || name == "原子" ||
+name == "内存" || name == "系统" || name == "数学" || name == "JSON" ||
+name == "正则" || name == "字符串构建" || name == "字符串" || name == "图形" ||
+name == "图像" || name == "文件" || name == "线程" || name == "通道" ||
+name == "道" || name == "引用" || name == "GL" || name == "VK" || name == "输入"){ 返回值 1; };
+返回值 0;
+};
+声明 版本段值(s, 段){
+设 cur = 0;
+设 seg = 0;
+设 n = s.长度();
+设 i = 0;
+循环(i < n){
+设 c = s.字节(i);
+如果(c >= 48 && c <= 57){
+cur = cur * 10 + c - 48;
+}又如果(c == 46){
+如果(seg == 段){ 返回值 cur; };
+seg = seg + 1;
+cur = 0;
+}否则{
+跳出;
+};
+i = i + 1;
+};
+如果(seg == 段){ 返回值 cur; };
+返回值 0;
+};
+声明 版本相等(a, b){
+设 i = 0;
+循环(i < 3){
+如果(版本段值(a, i) != 版本段值(b, i)){ 返回值 0; };
+i = i + 1;
+};
+返回值 1;
+};
+声明 版本比较(a, b){
+设 i = 0;
+循环(i < 3){
+设 av = 版本段值(a, i);
+设 bv = 版本段值(b, i);
+如果(av < bv){ 返回值 -1; };
+如果(av > bv){ 返回值 1; };
+i = i + 1;
+};
+返回值 0;
+};
+声明 版本满足(req, act){
+如果(req.长度() == 0 || req == "latest"){ 返回值 1; };
+设 c0 = req.字节(0);
+如果(c0 == 94){
+设 sub = req.字节子串(1, req.长度());
+如果(版本段值(act, 0) != 版本段值(sub, 0)){ 返回值 0; };
+如果(版本比较(act, sub) < 0){ 返回值 0; };
+返回值 1;
+};
+如果(c0 == 62){
+如果(req.字节(1) == 61){
+设 sub2 = req.字节子串(2, req.长度());
+如果(版本比较(act, sub2) >= 0){ 返回值 1; };
+返回值 0;
+};
+};
+返回值 版本相等(act, req);
+};
+声明 清单取值(content, key){
+设 n = 字节长度(content);
+设 i = 0;
+循环(i < n){
+设 ls = i;
+循环(i < n && content.字节(i) != 10){ i = i + 1; };
+设 le = i;
+如果(i < n){ i = i + 1; };
+设 j = ls;
+循环(j < le && (content.字节(j) == 32 || content.字节(j) == 9)){ j = j + 1; };
+如果(j < le && content.字节(j) == 35){ 继续; };
+设 klen = 字节长度(key);
+如果(j + klen < le && content.字节(j + klen) == 58){
+设 match = 1;
+设 k = 0;
+循环(k < klen){
+如果(content.字节(j + k) != key.字节(k)){ match = 0; };
+k = k + 1;
+};
+如果(match == 1){
+设 v = j + klen + 1;
+循环(v < le && (content.字节(v) == 32 || content.字节(v) == 9)){ v = v + 1; };
+设 ve = le;
+循环(ve > v && (content.字节(ve - 1) == 32 || content.字节(ve - 1) == 9 || content.字节(ve - 1) == 13)){ ve = ve - 1; };
+返回值 content.字节子串(v, ve);
+};
+};
+};
+返回值 "";
+};
+声明 展开包导入(src, base_dir, stack, depth, pkg_names){
+创建 StringBuffer:out;
+设 slen = 字节长度(src);
+设 i = 0;
+设 copy_start = 0;
+循环(i < slen){
+如果(行首检查(src, i) && i + 17 <= slen && 匹配包导入(src, i)){
+out.追加(src.字节子串(copy_start, i));
+设 pos = i + 17;
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+设 name = "";
+如果(pos < slen && (src.字节(pos) == 34 || src.字节(pos) == 39)){
+设 quote = src.字节(pos);
+pos = pos + 1;
+循环(pos < slen && src.字节(pos) != quote){
+name = name + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+如果(pos < slen){ pos = pos + 1; };
+}否则{
+循环(pos < slen && src.字节(pos) != 41 && src.字节(pos) != 32 && src.字节(pos) != 9){
+name = name + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+};
+设 ver = "";
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+如果(pos < slen && src.字节(pos) == 44){
+pos = pos + 1;
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+如果(pos < slen && (src.字节(pos) == 34 || src.字节(pos) == 39)){
+设 q = src.字节(pos);
+pos = pos + 1;
+循环(pos < slen && src.字节(pos) != q){
+ver = ver + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+如果(pos < slen){ pos = pos + 1; };
+};
+循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+};
+如果(pos >= slen || src.字节(pos) != 41){
+报错("[语法错误] 引用.包导入() 缺少 ) (包名=" + name + ")");
+返回值 out.构建();
+};
+pos = pos + 1;
+如果(pos < slen && src.字节(pos) == 59){ pos = pos + 1; };
+如果(包名禁用(name)){
+报错("[语义错误] 包名 '" + name + "' 与内置模块/库同名,无法作为包名");
+返回值 out.构建();
+};
+设 pkg_dir = "";
+设 base_pkg = 路径拼接(base_dir, "包/") + name;
+设 man_path = base_pkg + "/atp.json";
+设 hh = 打开文件(man_path);
+如果(hh != 0){
+关闭文件(hh);
+pkg_dir = base_pkg;
+}否则{
+设 dep_pkg = 路径拼接(base_dir, "依赖/") + name;
+设 man2 = dep_pkg + "/atp.json";
+设 h2 = 打开文件(man2);
+如果(h2 != 0){
+关闭文件(h2);
+pkg_dir = dep_pkg;
+}否则{
+设 rest = g_pkg_paths;
+循环(rest.长度() > 0){
+设 sep = -1;
+设 k = 0;
+循环(k < 字节长度(rest)){
+如果(rest.字节(k) == 59){ sep = k; 跳出; };
+k = k + 1;
+};
+设 root = "";
+如果(sep < 0){ root = rest; rest = ""; }否则{ root = rest.字节子串(0, sep); rest = rest.字节子串(sep + 1, 字节长度(rest)); };
+如果(字节长度(root) > 0 && root.字节(字节长度(root) - 1) != 47 && root.字节(字节长度(root) - 1) != 92){ root = root + "/"; };
+设 m2 = root + name + "/atp.json";
+设 h2 = 打开文件(m2);
+如果(h2 != 0){
+关闭文件(h2);
+pkg_dir = root + name;
+跳出;
+};
+};
+};
+};
+如果(pkg_dir.长度() == 0){
+报错("[语义错误] 包不存在: " + name + "（搜索 <文件目录>/包/<包名>/ 及 -包路径= 目录）");
+返回值 out.构建();
+};
+设 man = 字节读取(pkg_dir + "/atp.json", 0, 1048576);
+如果(man.长度() == 0){
+报错("[语义错误] 包 '" + name + "' 缺少清单 atp.json 或清单为空");
+返回值 out.构建();
+};
+设 m_name = 清单取值(man, "包名");
+设 m_entry = 清单取值(man, "入口");
+如果(m_name != name){
+报错("[语义错误] 包 '" + name + "' 的清单 包名 缺失或不符（清单 包名: " + m_name + "）");
+返回值 out.构建();
+};
+如果(ver.长度() > 0){
+设 m_ver = 清单取值(man, "版本");
+如果(m_ver.长度() == 0){
+报错("[语义错误] 包 '" + name + "' 的清单缺少 版本（导入声明版本 " + ver + "）");
+返回值 out.构建();
+};
+如果(版本满足(ver, m_ver) == 0){
+报错("[语义错误] 包 '" + name + "' 版本不符: 导入要求 " + ver + ", 清单版本 " + m_ver);
+返回值 out.构建();
+};
+};
+如果(m_entry.长度() == 0){
+报错("[语义错误] 包 '" + name + "' 的清单缺少 入口");
+返回值 out.构建();
+};
+设 entry_path = 路径拼接(pkg_dir + "/", m_entry);
+如果(depth >= 64){
+报错("[语义错误] 包导入嵌套过深(超过 64 层): " + entry_path);
+返回值 out.构建();
+};
+如果(stack.查找(entry_path) >= 0){
+报错("[语义错误] 检测到循环包导入: " + entry_path);
+返回值 out.构建();
+};
+设 dup = 0;
+设 dn = 0;
+循环(dn < pkg_names.长度()){
+如果(pkg_names.获取(dn) == name){ dup = 1; };
+dn = dn + 1;
+};
+如果(dup == 1){
+错误打印("警告~ [警告] 包 '" + name + "' 已被导入,跳过重复导入 —— 才、才不是担心欧尼酱,只是顺便一说");
+copy_start = pos;
+i = pos;
+继续;
+};
+设 entry_content = 字节读取(entry_path, 0, 67108864);
+如果(entry_content.长度() == 0){
+报错("[语义错误] 包 '" + name + "' 的入口文件不存在或为空: " + entry_path);
+返回值 out.构建();
+};
+stack.添加(entry_path);
+pkg_names.添加(name);
+设 wrapped = "包 " + name + " {\n" + entry_content + "\n}\n";
+设 rec = 展开包导入(wrapped, 取目录(entry_path), stack, depth + 1, pkg_names);
+设 rec2 = 展开模块导入(rec, 取目录(entry_path), stack, depth + 1);
+stack.弹出();
+out.追加(rec2);
+out.追加("\n");
+copy_start = pos;
+i = pos;
+继续;
+};
+i = i + 1;
+};
+out.追加(src.字节子串(copy_start, slen));
+返回值 out.构建();
+};
+
+声明 模块_带引号(s){
+ 返回值 "\"" + s + "\"";
+};
+声明 模块_按分隔(s, sep){
+ 创建 ArrayList:out;
+ 设 cur = "";
+ 设 i = 0;
+ 设 n = s.长度();
+ 循环(i < n){
+ 设 c = s.子字符串(i, i + 1);
+ 如果(c == sep){
+ out.添加(cur);
+ cur = "";
+ }否则{
+ cur = cur + c;
+ };
+ i = i + 1;
+ };
+ out.添加(cur);
+ 返回值 out;
+};
+声明 模块_默认名(path){
+ 设 name = 文件名(path);
+ 如果(name.长度() > 3 && name.以结束(".at")){
+ name = name.子字符串(0, name.长度() - 3);
+ };
+ 返回值 name;
+};
+声明 模块_元数据路径(obj_path){
+ 返回值 obj_path + ".atmeta";
+};
+声明 模块_源对应元数据(path){
+ 设 c1 = path + ".atmeta";
+ 如果(文件大小(c1) > 0){ 返回值 c1; };
+ 如果(path.长度() > 3 && path.以结束(".at")){
+ 设 stem = path.子字符串(0, path.长度() - 3);
+ 设 c2 = stem + ".obj.atmeta";
+ 如果(文件大小(c2) > 0){ 返回值 c2; };
+ 设 c3 = stem + ".atmeta";
+ 如果(文件大小(c3) > 0){ 返回值 c3; };
+ };
+ 返回值 c1;
+};
+声明 模块_列表含(list, key){
+ 设 i = 0;
+ 循环(i < list.长度()){
+ 如果(list.获取(i) == key){ 返回值 1; };
+ i = i + 1;
+ };
+ 返回值 0;
+};
+声明 模块_追加依赖(init_name){
+ 如果(init_name == 空 || init_name == ""){ 返回值 0; };
+ 如果(模块_列表含(g_cg_module_deps, init_name) == 0){
+ g_cg_module_deps.添加(init_name);
+ };
+ 返回值 0;
+};
+声明 模块_参数文本(func){
+ 设 out = "";
+ 如果(func.fn_params == 空){ 返回值 out; };
+ 设 i = 0;
+ 循环(i < func.fn_params.长度()){
+ 如果(i > 0){ out = out + ","; };
+ out = out + func.fn_params.获取(i);
+ 如果(func.fn_param_types != 空 && i < func.fn_param_types.长度()){
+ 设 ty = func.fn_param_types.获取(i);
+ 如果(ty != 空 && ty != ""){ out = out + ":" + ty; };
+ };
+ i = i + 1;
+ };
+ 返回值 out;
+};
+声明 模块_标量类型名(t){
+ 如果(t == "i8" || t == "i16" || t == "i32" || t == "i64"){ 返回值 1; };
+ 如果(t == "u8" || t == "u16" || t == "u32" || t == "u64"){ 返回值 1; };
+ 如果(t == "f32" || t == "f64" || t == "bool" || t == "p" || t == "s" || t == "void"){ 返回值 1; };
+ 返回值 0;
+};
+声明 模块_擦除公开类型(decls){
+ 设 i = 0;
+ 循环(i < decls.长度()){
+ 创建 ASTNode:d;
+ d = decls.获取(i);
+ 如果(d != 空 && d.type == AST_FUNC && d.is_public == 1){
+  如果(d.fn_param_types != 空){
+   设 j = 0;
+   循环(j < d.fn_param_types.长度()){
+    设 t = d.fn_param_types.获取(j);
+如果(t != 空 && 模块_标量类型名(t) == 1){ d.fn_param_types.设置(j, 空); };
+    j = j + 1;
+   };
+  };
+  如果(d.fn_ret_type != 空 && 模块_标量类型名(d.fn_ret_type) == 1){ d.fn_ret_type = 空; };
+ };
+ i = i + 1;
+ };
+ 返回值 0;
+};
+声明 模块_清节点类型(n){
+ 如果(n == 空){ 返回值 0; };
+ 如果(n.sem != 空){
+  n.sem.type_kind = 0;
+  n.sem.fast_call = 0;
+  n.sem.otc_id = 0;
+ };
+ 如果(n.children != 空){
+  设 ci = 0;
+  循环(ci < n.children.长度()){ 模块_清节点类型(n.children.获取(ci)); ci = ci + 1; };
+ };
+ 如果(n.args != 空){
+  设 ai = 0;
+  循环(ai < n.args.长度()){ 模块_清节点类型(n.args.获取(ai)); ai = ai + 1; };
+ };
+ 如果(n.second_args != 空){
+  设 si = 0;
+  循环(si < n.second_args.长度()){ 模块_清节点类型(n.second_args.获取(si)); si = si + 1; };
+ };
+ 如果(n.var_inits != 空){
+  设 vi = 0;
+  循环(vi < n.var_inits.长度()){ 模块_清节点类型(n.var_inits.获取(vi)); vi = vi + 1; };
+ };
+ 如果(n.arr_init != 空){
+  设 ri = 0;
+  循环(ri < n.arr_init.长度()){ 模块_清节点类型(n.arr_init.获取(ri)); ri = ri + 1; };
+ };
+ 如果(n.new_args != 空){
+  设 ni = 0;
+  循环(ni < n.new_args.长度()){ 模块_清节点类型(n.new_args.获取(ni)); ni = ni + 1; };
+ };
+ 模块_清节点类型(n.lhs);
+ 模块_清节点类型(n.rhs);
+ 模块_清节点类型(n.operand);
+ 模块_清节点类型(n.obj);
+ 模块_清节点类型(n.index);
+ 模块_清节点类型(n.callee);
+ 模块_清节点类型(n.cond);
+ 模块_清节点类型(n.then_block);
+ 模块_清节点类型(n.else_block);
+ 模块_清节点类型(n.ret_value);
+ 模块_清节点类型(n.loop_init);
+ 模块_清节点类型(n.loop_cond);
+ 模块_清节点类型(n.loop_step);
+ 模块_清节点类型(n.loop_count);
+ 模块_清节点类型(n.loop_item);
+ 模块_清节点类型(n.loop_item2);
+ 模块_清节点类型(n.loop_body);
+ 模块_清节点类型(n.catch_block);
+ 模块_清节点类型(n.finally_block);
+ 模块_清节点类型(n.block_arg);
+ 返回值 0;
+};
+声明 模块_公开动态化(){
+ 如果(g_cg_text_extra == 空){ g_cg_text_extra = []; };
+ 设 i = 0;
+ 循环(i < g_sem_funcs.长度()){
+ 创建 SemMethod:fm;
+ fm = g_sem_funcs.获取(i);
+ 如果(fm.is_extern == 0 && fm.sem_func != 空){
+  如果(模块_列表含(g_cg_text_extra, fm.name) == 0){ g_cg_text_extra.添加(fm.name); };
+  fm.sem_func.ret_type_kind = 0;
+  fm.sem_func.dom_closed = 0;
+  fm.sem_func.dom_ret = 0;
+  设 li = 0;
+  循环(li < fm.sem_func.locals.长度()){
+   创建 SemLocal:sl;
+   sl = fm.sem_func.locals.获取(li);
+   如果(sl != 空){ sl.type_kind = 0; };
+   li = li + 1;
+  };
+  如果(fm.func != 空){ 模块_清节点类型(fm.func.then_block); };
+ };
+ i = i + 1;
+ };
+ 设 ti = 0;
+ 循环(ti < g_sem_top_exprs.长度()){
+  模块_清节点类型(g_sem_top_exprs.获取(ti));
+  ti = ti + 1;
+ };
+ 设 gdi = 0;
+ 循环(gdi < g_sem_global_decls.长度()){
+  创建 ASTNode:gd;
+  gd = g_sem_global_decls.获取(gdi);
+  如果(gd != 空 && gd.var_inits != 空){
+   设 gj = 0;
+   循环(gj < gd.var_inits.长度()){
+    模块_清节点类型(gd.var_inits.获取(gj));
+    gj = gj + 1;
+   };
+  };
+  gdi = gdi + 1;
+ };
+ 返回值 0;
+};
+声明 模块_写元数据(meta_path, src){
+ 创建 StringBuffer:s;
+  s.追加("ATMODULE|1\n");
+  s.追加("MODULE|" + g_sem_module_name + "\n");
+  s.追加("HASH|" + sem_哈希十六进制(sem_符号哈希(src)) + "\n");
+ s.追加("INIT|" + g_cg_module_init_label + "\n");
+ s.追加("DEPS");
+ 设 di = 0;
+ 循环(di < g_cg_module_deps.长度()){
+ s.追加("|" + g_cg_module_deps.获取(di));
+ di = di + 1;
+ };
+ s.追加("\n");
+ 设 ci = 0;
+ 循环(ci < g_sem_classes.长度()){
+ 创建 SemClass:c;
+ c = g_sem_classes.获取(ci);
+ 如果(c.is_cstruct == 1 && c.is_extern == 0 && c.module_name == g_sem_module_name){
+ s.追加("CSTRUCT|" + c.name + "|" + c.cs_size + "|" + c.cs_align + "|" + c.cs_packed + "|");
+ 设 fj = 0;
+ 循环(fj < c.fields.长度()){
+ 如果(fj > 0){ s.追加(","); };
+ s.追加(c.fields.获取(fj) + ":" + c.cs_typedecls.获取(fj) + ":" + c.cs_arrays.获取(fj));
+ fj = fj + 1;
+ };
+ s.追加("\n");
+ };
+ ci = ci + 1;
+ };
+ 设 fi = 0;
+ 循环(fi < g_sem_funcs.长度()){
+ 创建 SemMethod:fm;
+ fm = g_sem_funcs.获取(fi);
+ 如果(fm.is_extern == 0 && fm.is_public == 1 && fm.export_label != 空 && fm.export_label != ""){
+ 设 ret = "";
+ 如果(fm.func != 空 && fm.func.fn_ret_type != 空){ ret = fm.func.fn_ret_type; };
+ s.追加("FUNC|" + fm.name + "|" + fm.export_label + "|" + 模块_参数文本(fm.func) + "|" + ret + "|" + fm.vararg + "\n");
+ };
+ fi = fi + 1;
+ };
+ 设 ei = 0;
+ 循环(ei < g_sem_module_exports.长度()){
+  设 ex = g_sem_module_exports.获取(ei);
+  创建 ArrayList:parts;
+  parts = 模块_按分隔(ex, "|");
+ 如果(parts.长度() >= 3 && parts.获取(0) == "GLOBAL"){
+ 设 ty = "";
+ 设 gx = sem_find_global(parts.获取(1));
+ 如果(gx > 0 && gx <= g_sem_global_type_names.长度()){
+ 设 t0 = g_sem_global_type_names.获取(gx - 1);
+ 如果(t0 != 空){ ty = t0; };
+ };
+ s.追加("GLOBAL|" + parts.获取(1) + "|" + parts.获取(2) + "|" + ty + "\n");
+ };
+ ei = ei + 1;
+ };
+ 文件.写入(meta_path, s.构建(), 0);
+ 返回值 0;
+};
+声明 模块_生成导入桩(meta_path){
+ 设 content = 字节读取(meta_path, 0, 8388608);
+ 如果(content.长度() == 0){ 返回值 ""; };
+ 创建 StringBuffer:cs_out;
+ 创建 StringBuffer:pkg_body;
+ 设 module_name = "";
+ 设 init_name = "";
+ 创建 ArrayList:lines;
+ lines = 模块_按分隔(content, "\n");
+ 设 li = 0;
+ 循环(li < lines.长度()){
+  设 line = lines.获取(li);
+  如果(line.长度() == 0){ li = li + 1; 继续; };
+  创建 ArrayList:f;
+  f = 模块_按分隔(line, "|");
+ 如果(f.长度() == 0){ li = li + 1; 继续; };
+ 设 kind = f.获取(0);
+ 如果(kind == "MODULE" && f.长度() >= 2){ module_name = f.获取(1); }
+ 又如果(kind == "INIT" && f.长度() >= 2){
+ init_name = f.获取(1);
+ 模块_追加依赖(init_name);
+ }
+ 又如果(kind == "DEPS"){
+ 设 dj = 1;
+ 循环(dj < f.长度()){
+ 模块_追加依赖(f.获取(dj));
+ dj = dj + 1;
+ };
+ }
+ 又如果(kind == "CSTRUCT" && f.长度() >= 6){
+ cs_out.追加("外部 C结构 " + f.获取(1) + " {\n");
+  创建 ArrayList:fields;
+  fields = 模块_按分隔(f.获取(5), ",");
+ 设 fj = 0;
+ 循环(fj < fields.长度()){
+ 如果(fields.获取(fj) != ""){
+  创建 ArrayList:ff;
+  ff = 模块_按分隔(fields.获取(fj), ":");
+ 如果(ff.长度() >= 2){
+ cs_out.追加("    " + ff.获取(0) + ": " + ff.获取(1));
+ 如果(ff.长度() >= 3 && ff.获取(2) != "0" && ff.获取(2) != ""){ cs_out.追加("[" + ff.获取(2) + "]"); };
+ cs_out.追加(";\n");
+ };
+ };
+ fj = fj + 1;
+ };
+ cs_out.追加("};\n");
+ }
+  又如果(kind == "FUNC" && f.长度() >= 4){
+  创建 ArrayList:pnames;
+  pnames = 模块_按分隔(f.获取(3), ",");
+  设 ptext = "";
+  设 pj = 0;
+  循环(pj < pnames.长度()){
+   创建 ArrayList:one;
+   one = 模块_按分隔(pnames.获取(pj), ":");
+   如果(one.长度() > 0 && one.获取(0) != ""){
+    如果(pj > 0){ ptext = ptext + ","; };
+    ptext = ptext + one.获取(0);
+   };
+   pj = pj + 1;
+  };
+  pkg_body.追加("外部(\"" + f.获取(2) + "\") 声明 " + f.获取(1) + "(" + ptext + ");\n");
+  }
+ 又如果(kind == "GLOBAL" && f.长度() >= 3){
+ pkg_body.追加("外部(\"" + f.获取(2) + "\") 设 " + f.获取(1));
+ 如果(f.长度() >= 4 && f.获取(3) != ""){ pkg_body.追加(": " + f.获取(3)); };
+ pkg_body.追加(";\n");
+ };
+ li = li + 1;
+ };
+ 创建 StringBuffer:out;
+ out.追加(cs_out.构建());
+ 如果(module_name != "" && pkg_body.构建().长度() > 0){
+ out.追加("包 " + module_name + " {\n公开:\n");
+ out.追加(pkg_body.构建());
+ out.追加("};\n");
+ };
+ 返回值 out.构建();
+};
+声明 模块_初始化列表(meta_path){
+ 创建 ArrayList:inits;
+ 设 content = 字节读取(meta_path, 0, 8388608);
+ 如果(content.长度() == 0){ 返回值 inits; };
+ 创建 ArrayList:lines;
+ lines = 模块_按分隔(content, "\n");
+ 设 i = 0;
+ 循环(i < lines.长度()){
+  创建 ArrayList:f;
+  f = 模块_按分隔(lines.获取(i), "|");
+ 如果(f.长度() >= 2 && f.获取(0) == "INIT" && f.获取(1) != ""){
+ 如果(模块_列表含(inits, f.获取(1)) == 0){ inits.添加(f.获取(1)); };
+ };
+ i = i + 1;
+ };
+ 返回值 inits;
+};
+声明 展开模块元数据(src, base_dir){
+ 如果(g_module_compile == 0){ 返回值 src; };
+ 创建 StringBuffer:out;
+ 设 slen = 字节长度(src);
+ 设 i = 0;
+ 设 copy_start = 0;
+ 循环(i < slen){
+  如果(行首检查(src, i) && i + 20 <= slen && 匹配模块导入(src, i)){
+   设 pos = i + 20;
+   循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+   设 path = "";
+   如果(pos < slen && (src.字节(pos) == 34 || src.字节(pos) == 39)){
+    设 quote = src.字节(pos);
+    pos = pos + 1;
+    循环(pos < slen && src.字节(pos) != quote){
+     path = path + 字符(读码点utf8(src, pos));
+     pos = pos + 码点长度(src.字节(pos));
+    };
+    如果(pos < slen){ pos = pos + 1; };
+   };
+   循环(pos < slen && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+   如果(pos < slen && src.字节(pos) == 41){ pos = pos + 1; };
+   如果(pos < slen && src.字节(pos) == 59){ pos = pos + 1; };
+   设 full = 路径拼接(base_dir, path);
+
+如果(文件大小(full) <= 0){
+    如果(文件大小(path) > 0){ full = path; };
+};
+   设 meta_path = full + ".atmeta";
+   如果(文件大小(meta_path) <= 0 && full.长度() > 3 && full.以结束(".at")){
+    设 stem = full.子字符串(0, full.长度() - 3);
+    设 c2 = stem + ".obj.atmeta";
+    如果(文件大小(c2) > 0){ meta_path = c2; }
+    又如果(文件大小(stem + ".atmeta") > 0){ meta_path = stem + ".atmeta"; };
+   };
+   如果(文件大小(meta_path) > 0){
+    如果(g_debug_mode == 1){ 错误打印("[模块] 发现元数据: " + meta_path); };
+    out.追加(src.字节子串(copy_start, i));
+    设 stub0 = 模块_生成导入桩(meta_path);
+    如果(g_debug_mode == 1){ 错误打印("[模块] 导入桩长度: " + stub0.长度()); };
+    out.追加(stub0);
+    out.追加("\n");
+    copy_start = pos;
+    i = pos;
+    继续;
+   };
+  };
+  i = i + 1;
+ };
+ out.追加(src.字节子串(copy_start, slen));
+ 返回值 out.构建();
+};
+
+声明 解析四参数(s){
+    设 out = [];
+    尝试{
+        设 cur = "";
+        设 i = 0;
+        循环(i < s.长度()){
+            设 c = s.子字符串(i, i + 1);
+            如果(c == ","){
+                out.添加(整数(cur));
+                cur = "";
+            } 否则 {
+                cur = cur + c;
+            };
+            i = i + 1;
+        };
+        out.添加(整数(cur));
+    }捕获(错误){
+        返回值 [1, 1, 1, 1];
+    };
+    如果(out.长度() != 4){ 返回值 [1, 1, 1, 1]; };
+    返回值 out;
+};
+
+声明 导出_同步语义(){
+如果(g_sem_export_funcs == 空){ g_sem_export_funcs = []; };
+如果(g_sem_export_sigs == 空){ g_sem_export_sigs = []; };
+设 i = 0;
+循环(i < g_export_funcs.长度()){
+g_sem_export_funcs.添加(g_export_funcs.获取(i));
+g_sem_export_sigs.添加(g_export_sigs.获取(i));
+i = i + 1;
+};
+返回值 0;
+};
+声明 导出_初始化(){
+如果(g_export_names == 空){ g_export_names = 创建 ArrayList; };
+如果(g_export_funcs == 空){ g_export_funcs = 创建 ArrayList; };
+如果(g_export_ordinals == 空){ g_export_ordinals = 创建 ArrayList; };
+如果(g_export_sigs == 空){ g_export_sigs = 创建 ArrayList; };
+如果(g_export_concur == 空){ g_export_concur = 创建 ArrayList; };
+如果(g_export_fwd_names == 空){ g_export_fwd_names = 创建 ArrayList; };
+如果(g_export_fwd_ordinals == 空){ g_export_fwd_ordinals = 创建 ArrayList; };
+如果(g_export_fwd_targets == 空){ g_export_fwd_targets = 创建 ArrayList; };
+如果(g_export_name_set == 空){ g_export_name_set = []; };
+如果(g_export_ord_set == 空){ g_export_ord_set = []; };
+如果(g_export_name_to_index == 空){ g_export_name_to_index = []; };
+返回值 0;
+};
+声明 导出_匹配前缀(src, pos, prefix){
+设 n = 字节长度(prefix);
+如果(pos + n > 字节长度(src)){ 返回值 0; };
+设 i = 0;
+循环(i < n){
+如果(src.字节(pos + i) != prefix.字节(i)){ 返回值 0; };
+i = i + 1;
+};
+返回值 1;
+};
+声明 导出_跳空白(src, pos){
+设 n = 字节长度(src);
+循环(pos < n && (src.字节(pos) == 32 || src.字节(pos) == 9)){ pos = pos + 1; };
+返回值 pos;
+};
+
+声明 导出_读串(src, pos){
+创建 ArrayList:r;
+设 n = 字节长度(src);
+设 q = src.字节(pos);
+如果(q != 34 && q != 39){
+报错("[DLL 错误] 导出元数据需要字符串字面量");
+r.添加(""); r.添加(pos);
+返回值 r;
+};
+pos = pos + 1;
+设 out = "";
+循环(pos < n && src.字节(pos) != q){
+设 b = src.字节(pos);
+如果(b == 92 && pos + 1 < n){
+pos = pos + 1;
+out = out + 字符(src.字节(pos));
+pos = pos + 1;
+继续;
+ }否则{
+out = out + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+};
+如果(pos < n && src.字节(pos) == q){ pos = pos + 1; };
+r.添加(out); r.添加(pos);
+返回值 r;
+};
+
+声明 导出_读整数(src, pos){
+创建 ArrayList:r;
+设 n = 字节长度(src);
+设 v = 0;
+循环(pos < n && src.字节(pos) >= 48 && src.字节(pos) <= 57){
+v = v * 10 + src.字节(pos) - 48;
+pos = pos + 1;
+};
+r.添加(v); r.添加(pos);
+返回值 r;
+};
+
+声明 导出_解析元数据(src, popen){
+创建 ArrayList:r;
+设 first = "";
+设 second = "";
+设 ordinal = 0;
+设 sig = "";
+设 concur = 0;
+设 n = 字节长度(src);
+设 pos = popen + 1;
+设 depth = 1;
+循环(pos < n && depth > 0){
+pos = 导出_跳空白(src, pos);
+如果(pos >= n){ 跳出; };
+设 b = src.字节(pos);
+如果(b == 41){
+depth = depth - 1;
+pos = pos + 1;
+跳出;
+};
+如果(b == 44){ pos = pos + 1; 继续; };
+如果(b == 34 || b == 39){
+创建 ArrayList:sv;
+sv = 导出_读串(src, pos);
+如果(first == ""){ first = sv.获取(0); }否则{ second = sv.获取(0); };
+pos = sv.获取(1);
+继续;
+};
+如果(导出_匹配前缀(src, pos, "序号=") == 1){
+创建 ArrayList:iv;
+iv = 导出_读整数(src, pos + 7);
+ordinal = iv.获取(0);
+pos = iv.获取(1);
+继续;
+};
+如果(导出_匹配前缀(src, pos, "签名=") == 1){
+创建 ArrayList:sv2;
+sv2 = 导出_读串(src, pos + 7);
+sig = sv2.获取(0);
+pos = sv2.获取(1);
+继续;
+};
+如果(导出_匹配前缀(src, pos, "并发=") == 1){
+如果(导出_匹配前缀(src, pos + 7, "真") == 1){ concur = 1; pos = pos + 10; 继续; };
+如果(导出_匹配前缀(src, pos + 7, "假") == 1){ concur = 0; pos = pos + 10; 继续; };
+pos = 导出_跳空白(src, pos + 7);
+继续;
+};
+
+循环(pos < n && src.字节(pos) != 44 && src.字节(pos) != 41){ pos = pos + 1; };
+};
+r.添加(first); r.添加(second); r.添加(ordinal); r.添加(sig); r.添加(concur); r.添加(pos);
+返回值 r;
+};
+声明 导出_读名字(src, pos){
+设 n = 字节长度(src);
+设 out = "";
+循环(pos < n){
+设 b = src.字节(pos);
+如果(b == 40 || b == 32 || b == 9 || b == 10 || b == 13){ 跳出; };
+out = out + 字符(读码点utf8(src, pos));
+pos = pos + 码点长度(src.字节(pos));
+};
+返回值 out;
+};
+声明 导出_后面是括号(src, pos){
+设 q = 导出_跳空白(src, pos);
+如果(q < 字节长度(src) && src.字节(q) == 40){ 返回值 1; };
+返回值 0;
+};
+声明 展开导出(src){
+导出_初始化();
+创建 StringBuffer:out;
+设 n = 字节长度(src);
+设 i = 0;
+设 copy_start = 0;
+循环(i < n){
+如果(行首检查(src, i) == 0){ i = i + 1; 继续; };
+
+设 ls = i;
+循环(ls > 0 && src.字节(ls - 1) != 10){ ls = ls - 1; };
+设 le = i;
+循环(le < n && src.字节(le) != 10){ le = le + 1; };
+设 p = 导出_跳空白(src, ls);
+如果(p >= le){ i = le + 1; 继续; };
+如果(导出_匹配前缀(src, p, "导出转发") == 1 && 导出_后面是括号(src, p + 12) == 1){
+如果(g_dll_mode != 1){ 报错("[DLL 错误] 导出转发 只能在 -dll 模式使用"); };
+设 popen = 导出_跳空白(src, p + 12);
+如果(popen >= le || src.字节(popen) != 40){
+报错("[DLL 错误] 导出转发 缺少 '('");
+}否则{
+创建 ArrayList:md;
+md = 导出_解析元数据(src, popen);
+设 fname = md.获取(0);
+设 ftarget = md.获取(1);
+设 ford = md.获取(2);
+如果(字节长度(fname) == 0 && ford == 0){
+报错("[DLL 错误] 导出转发 需要名称或序号");
+}又如果(字节长度(ftarget) == 0){
+报错("[DLL 错误] 导出转发 缺少目标字符串");
+}否则{
+设 fskip = 0;
+如果(字节长度(fname) > 0 && g_export_name_set.存在键(fname) == 1){
+fskip = 1;
+如果(ford > 0){
+设 oi = 字典获取(g_export_name_to_index, fname);
+如果(oi != 空 && oi >= 0){
+如果(g_export_ordinals.获取(oi) == 0){
+g_export_ordinals.设置(oi, ford);
+字典设置(g_export_ord_set, "" + ford, 1);
+};
+};
+};
+};
+如果(ford > 0 && g_export_ord_set.存在键("" + ford) == 1){ fskip = 1; };
+如果(fskip == 0){
+g_export_fwd_names.添加(fname);
+g_export_fwd_ordinals.添加(ford);
+g_export_fwd_targets.添加(ftarget);
+};
+};
+};
+out.追加(src.字节子串(copy_start, ls));
+如果(le < n){ copy_start = le + 1; }否则{ copy_start = le; };
+i = copy_start;
+继续;
+};
+如果(导出_匹配前缀(src, p, "导出") == 1 && 导出_后面是括号(src, p + 6) == 1){
+如果(g_dll_mode != 1){ 报错("[DLL 错误] 导出 只能在 -dll 模式使用"); };
+设 popen = 导出_跳空白(src, p + 6);
+如果(popen >= le || src.字节(popen) != 40){
+报错("[DLL 错误] 导出 缺少 '('");
+}否则{
+创建 ArrayList:md2;
+md2 = 导出_解析元数据(src, popen);
+设 ename = md2.获取(0);
+设 eord = md2.获取(2);
+设 esig = md2.获取(3);
+设 econ = md2.获取(4);
+设 mend = md2.获取(5);
+设 dp = mend;
+设 dscan = 0;
+循环(dp < n && dscan < 4096){
+如果(导出_匹配前缀(src, dp, "声明") == 1){ 跳出; };
+设 dc = src.字节(dp);
+如果(dc != 32 && dc != 9 && dc != 10 && dc != 13){ 跳出; };
+dp = dp + 1;
+dscan = dscan + 1;
+};
+如果(dp >= n || 导出_匹配前缀(src, dp, "声明") == 0){
+报错("[DLL 错误] 导出 后面必须跟 声明");
+}否则{
+设 fname2 = 导出_读名字(src, 导出_跳空白(src, dp + 6));
+如果(字节长度(ename) == 0){
+报错("[DLL 错误] 导出 需要导出名");
+}又如果(字节长度(fname2) == 0){
+报错("[DLL 错误] 导出 找不到函数名");
+}否则{
+g_export_names.添加(ename);
+g_export_funcs.添加(fname2);
+g_export_ordinals.添加(eord);
+g_export_sigs.添加(esig);
+g_export_concur.添加(econ);
+字典设置(g_export_name_set, ename, 1);
+字典设置(g_export_name_to_index, ename, g_export_names.长度() - 1);
+如果(eord > 0){ 字典设置(g_export_ord_set, "" + eord, 1); };
+};
+
+out.追加(src.字节子串(copy_start, p));
+设 padn = mend - p;
+设 pk = 0;
+循环(pk < padn){ out.追加(" "); pk = pk + 1; };
+copy_start = mend;
+i = mend;
+继续;
+};
+ };
+};
+i = i + 1;
+};
+out.追加(src.字节子串(copy_start, n));
+返回值 out.构建();
+};
+声明 运行(){
+设 cmdline_addr = 获取命令行();
+创建 ArrayList:args;
+args = 解析参数(cmdline_addr);
+设 nargs = args.长度();
+设 no_extern = 0;
+设 exe_mode = 0;
+ 设 dll_mode = 0;
+ 设 proxy_path = "";
+ g_dll_mode = 0;
+ 设 obj_mode = 0;
+ 设 module_mode = 0;
+ 设 link_mode = 0;
+ 设 al_mode = 0;
+ 设 dump_asm = 0;
+设 input_file = "_compile_input.at";
+设 output_file = "a.exe";
+设 out_given = 0;
+创建 ArrayList:pos_args;
+创建 ArrayList:extra_objs;
+设 i = 0;
+循环(i < nargs){
+设 arg = args.获取(i);
+设 flag = arg;
+如果(arg.以开始("--")){
+flag = arg.子字符串(2, arg.长度());
+}又如果(arg.以开始("-")){
+flag = arg.子字符串(1, arg.长度());
+};
+如果(flag == "no-extern"){
+no_extern = 1;
+}又如果(flag == "exe1"){
+exe_mode = 1;
+g_debug_mode = 1;
+ }又如果(flag == "exe"){
+ exe_mode = 1;
+ }又如果(flag == "dll"){
+ dll_mode = 1;
+ }又如果(flag == "obj"){
+ obj_mode = 1;
+ }又如果(flag == "c"){
+ module_mode = 1;
+ g_module_compile = 1;
+ }又如果(flag == "stream"){
+ g_stream_mode = 1;
+ }又如果(flag == "debug"){
+ g_debug_mode = 1;
+ }又如果(flag == "link"){
+link_mode = 1;
+ }又如果(flag == "al"){
+ al_mode = 1;
+ }又如果(flag == "dumpasm"){
+ dump_asm = 1;
+ }又如果(flag == "gc"){
+g_gc_on = 1;
+}又如果(flag == "O0"){
+g_opt_level = 0;
+}又如果(flag == "O1"){
+g_opt_level = 1;
+}又如果(flag == "O2"){
+g_opt_level = 2;
+}又如果(flag == "O3"){
+g_opt_level = 3;
+}又如果(flag == "nofastfn"){
+
+g_dcs_off = 1;
+g_kill_special = 1;
+g_flash_given = 1;
+g_pro_conflict = 1;
+}又如果(flag == "fastotc"){
+
+g_dcs_fastotc = 1;
+g_flash = 2;
+g_flash_given = 1;
+g_pro_conflict = 1;
+}又如果(flag == "pro"){
+
+g_pro_on = 1;
+g_flash_given = 1;
+g_flash = 3;
+g_opt_level = 3;
+g_dcs_off = 0;
+g_dcs_fastotc = 1;
+g_dom3 = 1;
+}又如果(flag == "time"){
+
+g_time_on = 1;
+g_time_base = 微秒时间();
+g_time_last = g_time_base;
+}又如果(flag == "check"){
+
+g_check_mode = 1;
+}又如果(flag.以开始("Flash=")){
+
+设 fv = flag.子字符串(6, flag.长度());
+如果(fv == "R" || fv == "r"){ g_flash = -1; }
+又如果(fv == "0"){ g_flash = 0; }
+又如果(fv == "1"){ g_flash = 1; }
+又如果(fv == "2"){ g_flash = 2; }
+又如果(fv == "3"){ g_flash = 3; }
+否则{
+错误打印("atlanage: 无效挡位 -Flash=" + fv + "（只认 R/0/1/2/3）");
+返回值 1;
+};
+
+如果(g_flash == -1){ g_dcs_off = 1; g_dcs_fastotc = 0; g_dom3 = 0; }
+又如果(g_flash == 0){ g_dcs_off = 1; g_dcs_fastotc = 0; g_dom3 = 0; }
+又如果(g_flash == 1){ g_dcs_off = 0; g_dcs_fastotc = 0; g_dom3 = 0; }
+又如果(g_flash == 2){ g_dcs_off = 0; g_dcs_fastotc = 1; g_dom3 = 0; }
+又如果(g_flash == 3){ g_dcs_off = 0; g_dcs_fastotc = 1; g_dom3 = 1; };
+g_flash_given = 1;
+g_pro_conflict = 1;
+}又如果(flag.以开始("irgc=")){
+
+g_cg_ir_gc = 解析四参数(flag.子字符串(5, flag.长度()));
+}又如果(flag.以开始("textfn=")){
+
+如果(g_cg_text_extra == 空){ g_cg_text_extra = []; };
+g_cg_text_extra.添加(flag.子字符串(7, flag.长度()));
+ }又如果(flag.以开始("out=")){
+ output_file = flag.子字符串(4, flag.长度());
+ out_given = 1;
+ }又如果(flag.以开始("proxy=")){
+ proxy_path = flag.子字符串(6, flag.长度());
+ }又如果(flag.以开始("包路径=")){
+g_pkg_paths = flag.子字符串(4, flag.长度());
+}否则{
+pos_args.添加(arg);
+};
+i = i + 1;
+};
+
+如果(g_flash_given == 0){
+g_flash = 2;
+g_dcs_off = 0;
+g_dcs_fastotc = 1;
+g_dom3 = 0;
+};
+
+如果(g_pro_on == 1 && g_pro_conflict == 1){
+错误打印("atlanage: -pro 不能与 -nofastfn/-fastotc/-Flash= 同时使用");
+返回值 1;
+};
+如果(pos_args.长度() > 0){
+ input_file = pos_args.获取(0);
+设 pa = 1;
+循环(pa < pos_args.长度()){
+extra_objs.添加(pos_args.获取(pa));
+pa = pa + 1;
+};
+};
+ 如果(dll_mode == 1){
+  g_dll_mode = 1;
+ };
+ 如果(dll_mode == 1 && exe_mode == 1){
+   错误打印("atlanage: -dll 与 -exe 不能同时使用");
+   返回值 1;
+  };
+ 如果(dll_mode != 1 && proxy_path.长度() > 0){
+  错误打印("atlanage: -proxy 只能与 -dll 一起使用");
+  返回值 1;
+  };
+ 如果(module_mode == 1 && (exe_mode == 1 || dll_mode == 1 || link_mode == 1 || al_mode == 1 || obj_mode == 1)){
+  错误打印("atlanage: -c 模块编译不能与 -exe/-dll/-link/-al/-obj 同时使用");
+  返回值 1;
+  };
+ 如果(g_check_mode == 1 && (exe_mode == 1 || dll_mode == 1 || link_mode == 1 || al_mode == 1 || obj_mode == 1 || module_mode == 1)){
+  错误打印("atlanage: -check 只做前端自检，不能与 -exe/-dll/-link/-al/-obj/-c 同时使用");
+  返回值 1;
+  };
+如果(exe_mode == 1 && out_given == 0){
+ output_file = input_file;
+如果(output_file.长度() > 3 && output_file.以结束(".at")){
+output_file = output_file.子字符串(0, output_file.长度() - 3);
+};
+ output_file = output_file + ".exe";
+};
+  如果(dll_mode == 1 && out_given == 0){
+  output_file = input_file;
+  如果(output_file.长度() > 3 && output_file.以结束(".at")){
+  output_file = output_file.子字符串(0, output_file.长度() - 3);
+  };
+   output_file = output_file + ".dll";
+  };
+  如果(module_mode == 1 && out_given == 0){
+  output_file = input_file;
+  如果(output_file.长度() > 3 && output_file.以结束(".at")){
+   output_file = output_file.子字符串(0, output_file.长度() - 3);
+  };
+  output_file = output_file + ".obj";
+ };
+如果(obj_mode == 1){
+如果(g_debug_mode == 1){ 打印("OBJ-ENTER"); };
+设 asm_src = 字节读取(input_file, 0, 67108864);
+内存报告("obj-read");
+计时报告("obj-read");
+尝试{
+创建 AsmResult:ar2;
+ar2 = assemble(asm_src);
+如果(g_debug_mode == 1){ 打印("OBJ-ASM-DONE"); };
+内存报告("obj-assemble");
+计时报告("obj-assemble");
+设 wrc = write_coff(ar2, output_file);
+内存报告("obj-write");
+计时报告("obj-write");
+如果(wrc < 0){
+错误打印("杂鱼~ [汇编错误] 写 obj 失败: " + output_file + " —— 欧尼酱真是废物,这都解决不了?");
+返回值 1;
+};
+}捕获(错误){
+错误打印("杂鱼~ [汇编错误] 汇编失败: " + 错误.信息 + " 第" + 错误.行号 + "行 —— 欧尼酱真是废物,这都解决不了?");
+返回值 1;
+};
+返回值 0;
+};
+如果(link_mode == 1){
+设 rt1 = rt路径();
+如果(文件大小(rt1) <= 0){
+错误打印("杂鱼~ [链接错误] 找不到运行时目标文件 atl_rt.obj —— 它必须在 AT-V2.exe 同目录或当前目录(用 ATflash.exe 则自动从自身释放)");
+返回值 1;
+};
+ 创建 ArrayList:obj_files;
+ obj_files.添加(rt1);
+ 设 module_link = 0;
+ 如果(pos_args.长度() > 0){
+  module_link = 1;
+  设 mcheck = 0;
+  循环(mcheck < pos_args.长度()){
+   设 mobj = pos_args.获取(mcheck);
+   设 msize = 文件大小(模块_元数据路径(mobj));
+   如果(g_debug_mode == 1){ 错误打印("[模块链接] obj=" + mobj + " meta=" + 模块_元数据路径(mobj) + " size=" + msize); };
+   如果(msize <= 0){ module_link = 0; };
+   mcheck = mcheck + 1;
+  };
+ };
+ 如果(g_debug_mode == 1){ 错误打印("[模块链接] module_link=" + module_link + " objs=" + pos_args.长度()); };
+ 创建 LinkModule:umod;
+ 如果(module_link == 1){
+  创建 StringBuffer:entry_asm;
+  entry_asm.追加("default rel\nsection .text\n");
+  设 ml = 0;
+  循环(ml < pos_args.长度()){
+   设 mobj2 = pos_args.获取(ml);
+   obj_files.添加(mobj2);
+   创建 ArrayList:inits;
+   inits = 模块_初始化列表(模块_元数据路径(mobj2));
+   设 ii = 0;
+   循环(ii < inits.长度()){
+    entry_asm.追加("extern " + inits.获取(ii) + "\n");
+    ii = ii + 1;
+   };
+   ml = ml + 1;
+  };
+  entry_asm.追加("global __atl_main\n__atl_main:\n");
+  entry_asm.追加("    push rbp\n    mov rbp, rsp\n");
+  设 mi2 = pos_args.长度() - 1;
+  循环(mi2 >= 0){
+   创建 ArrayList:inits2;
+   inits2 = 模块_初始化列表(模块_元数据路径(pos_args.获取(mi2)));
+   设 ij = 0;
+   循环(ij < inits2.长度()){
+    entry_asm.追加("    sub rsp, 32\n    call " + inits2.获取(ij) + "\n    add rsp, 32\n");
+    ij = ij + 1;
+   };
+   mi2 = mi2 - 1;
+  };
+  entry_asm.追加("    xor eax, eax\n    pop rbp\n    ret\n");
+  创建 AsmResult:entry_ar;
+  entry_ar = assemble(entry_asm.构建());
+  write_coff(entry_ar, "_atmod_entry.obj");
+  umod = parse_coff("_atmod_entry.obj");
+ }否则{
+ 设 eo1 = 0;
+  循环(eo1 < extra_objs.长度()){
+  设 eo1f = extra_objs.获取(eo1);
+  如果(文件大小(eo1f) <= 0){
+  报错("[编译错误] 附加输入不是有效文件(缺失或为空): " + eo1f);
+  }否则{
+  obj_files.添加(eo1f);
+  };
+   eo1 = eo1 + 1;
+  };
+ 如果(g_error_count > 0){ 返回值 1; };
+ };
+  g_link_dll_mode = g_dll_mode;
+  g_link_proxy_path = proxy_path;
+  g_link_output_name = 文件名(output_file);
+
+	汇编("extern rt_gc_force_off");
+	汇编("sub rsp, 32");
+	汇编("call rt_gc_force_off");
+	汇编("add rsp, 32");
+	尝试{
+  如果(module_link == 0){
+   umod = parse_coff(input_file);
+  };
+	内存报告("link-read");
+	计时报告("link-read");
+	link(umod, obj_files, output_file);
+	内存报告("link-done");
+	计时报告("link-done");
+}捕获(错误){
+	错误打印("杂鱼~ [链接错误] 链接失败: " + 错误.信息 + " 第" + 错误.行号 + "行 —— 欧尼酱真是废物,这都解决不了?");
+	返回值 1;
+};
+	汇编("extern rt_gc_force_on");
+	汇编("sub rsp, 32");
+	汇编("call rt_gc_force_on");
+	汇编("add rsp, 32");
+	返回值 0;
+};
+如果(al_mode == 1){
+设 asm_src = 字节读取(input_file, 0, 67108864);
+尝试{
+创建 AsmResult:ar3;
+ar3 = assemble(asm_src);
+内存报告("al-assemble");
+计时报告("al-assemble");
+创建 LinkModule:umod3;
+umod3 = asmresult_to_module(ar3);
+内存报告("al-module");
+计时报告("al-module");
+创建 ArrayList:obj_files3;
+obj_files3.添加("atl_rt.obj");
+link(umod3, obj_files3, output_file);
+内存报告("al-link");
+计时报告("al-link");
+}捕获(错误){
+错误打印("杂鱼~ [汇编错误] asm+link 失败: " + 错误.信息 + " 第" + 错误.行号 + "行 —— 欧尼酱真是废物,这都解决不了?");
+返回值 1;
+};
+返回值 0;
+};
+设 src = 字节读取(input_file, 0, 67108864);
+内存报告("after-read");
+计时报告("after-read");
+如果(src == 空 || src.长度() == 0){
+报错("[语义错误] 第0行:第0列: 输入文件 '" + input_file + "' 不存在或为空——检查路径是否正确");
+};
+创建 ArrayList:inc_stack;
+src = 展开引用(src, 取目录(input_file), inc_stack, 0);
+内存报告("after-include");
+计时报告("after-include");
+创建 ArrayList:pkg_names;
+src = 展开包导入(src, 取目录(input_file), inc_stack, 0, pkg_names);
+内存报告("after-pkgimport");
+计时报告("after-pkgimport");
+ src = 展开模块导入(src, 取目录(input_file), inc_stack, 0);
+内存报告("after-modimport");
+计时报告("after-modimport");
+ 如果(module_mode == 1){
+  src = 展开模块元数据(src, 取目录(input_file));
+ 如果(g_debug_mode == 1){ 错误打印("[模块] 元数据展开后源长度: " + src.长度()); };
+内存报告("after-modmeta");
+计时报告("after-modmeta");
+ };
+ 如果(g_dll_mode == 1 && proxy_path.长度() > 0){
+ 设 pcmd = "python 工具/atproxy.py \"" + proxy_path + "\" > _atproxy_gen.at";
+ 系统.执行(pcmd);
+ 设 pgen = 字节读取("_atproxy_gen.at", 0, 67108864);
+ 如果(pgen.长度() == 0){
+ 报错("[DLL 错误] -proxy 生成转发失败: 检查 工具/atproxy.py 与 Python");
+ }否则{
+ src = src + "\n" + pgen;
+ };
+ };
+ 如果(g_dll_mode == 1){
+ src = 展开导出(src);
+ 导出_同步语义();
+ };
+ 如果(g_stream_mode == 1 && (文件大小(input_file) > 120000 || src.长度() > 120000)){
+  g_stream_mode = 0;
+  错误打印("警告~ [流式] 翻译单元超过 120000 字符，自动回退普通单文件出口（大项目请用 -c 模块对象）");
+ };
+内存报告("after-export");
+计时报告("after-export");
+ 如果(g_dll_mode == 1 && g_export_names.长度() == 0 && g_export_fwd_names.长度() == 0){
+ 错误打印("atlanage: -dll 模式至少需要一个 导出(...) 或 导出转发(...)");
+ 返回值 1;
+ };
+如果(g_error_count > 0){
+错误打印("杂鱼~ 一共 " + g_error_count + " 个错误。欧尼酱,就这?回去重修吧");
+汇编("extern atl_sys_exit");
+汇编("mov rcx, 1");
+汇编("sub rsp, 32");
+汇编("call atl_sys_exit");
+返回值 1;
+};
+创建 ArrayList:tokens;
+tokens = lex(src);
+内存报告("after-lex");
+计时报告("after-lex");
+创建 Parser:p(tokens);
+创建 ArrayList:decls;
+decls = p.parse_program();
+内存报告("after-parse");
+计时报告("after-parse");
+如果(decls.长度() == 0){
+报错("[语法错误] 第1行:第1列: 一个声明都没有,这文件是空的吗?欧尼酱是不是传错文件了");
+};
+ 如果(module_mode == 1){
+  设 有模块声明 = 0;
+  设 md_i = 0;
+  循环(md_i < decls.长度()){
+   创建 ASTNode:md;
+   md = decls.获取(md_i);
+   如果(md != 空 && md.type == AST_MODULE){
+    有模块声明 = 1;
+    g_module_decl_name = md.module_name;
+   跳出;
+   };
+   md_i = md_i + 1;
+  };
+  如果(有模块声明 == 0){
+   创建 ASTNode:md0(AST_MODULE, 1, 1);
+   md0.module_name = 模块_默认名(input_file);
+   创建 ArrayList:decls2;
+   decls2.添加(md0);
+   设 md_j = 0;
+   循环(md_j < decls.长度()){
+    decls2.添加(decls.获取(md_j));
+    md_j = md_j + 1;
+   };
+   decls = decls2;
+   g_module_decl_name = md0.module_name;
+  };
+  g_cg_module_mode = 1;
+  g_cg_module_name = g_module_decl_name;
+  g_cg_module_init_label = sem_模块稳定名("__atl_mod_", g_cg_module_name, "init");
+  g_dcs_off = 1;
+  g_dcs_fastotc = 0;
+  g_flash = 0;
+ };
+  如果(g_stream_mode == 1){
+   g_cg_stream_mode = 1;
+   g_cg_stream_path = output_file + ".stream.asm";
+   g_cg_stream_pos = 0;
+   g_cg_stream_buf = "";
+  };
+
+如果(g_pro_on == 1){
+
+设 pro_原始 = [];
+设 pro_ci = 0;
+循环(pro_ci < decls.长度()){ pro_原始.添加(decls.获取(pro_ci)); pro_ci = pro_ci + 1; };
+pro_优化(pro_原始, src);
+如果(g_pro_结果 != 空){
+decls.清空();
+pro_ci = 0;
+循环(pro_ci < g_pro_结果.长度()){ decls.添加(g_pro_结果.获取(pro_ci)); pro_ci = pro_ci + 1; };
+};
+如果(g_debug_mode == 1){
+错误打印("[pro] 折叠=" + g_pro_折叠 + " 删调用=" + g_pro_删调用
++ " 删类=" + g_pro_删类 + " 删分配=" + g_pro_删分配
++ " 闭包=" + g_pro_闭包 + " 降级=" + g_pro_降级
++ " 逃逸=" + g_pro_逃逸 + " 去盒=" + g_pro_去盒);
+};
+};
+sem_analyze(decls);
+ 如果(module_mode == 1){
+  g_cg_module_name = g_sem_module_name;
+  g_cg_module_init_label = sem_模块稳定名("__atl_mod_", g_cg_module_name, "init");
+  模块_擦除公开类型(decls);
+  模块_公开动态化();
+ };
+内存报告("after-sem");
+计时报告("after-sem");
+
+如果(g_check_mode == 1){
+如果(g_error_count > 0){
+错误打印("杂鱼~ [检查] 前端自检未通过，共 " + g_error_count + " 个错误。欧尼酱,就这?回去重修吧");
+返回值 1;
+};
+错误打印("[检查] 前端自检通过（-check：不产码/不汇编/不链接）");
+返回值 0;
+};
+irf_codegen_reset();
+codegen_emit();
+内存报告("after-codegen");
+计时报告("after-codegen");
+	设 asm_out = codegen_get_output();
+ 如果(g_error_count == 0 && module_mode == 1){
+  如果(g_stream_mode == 1){
+   设 stream_asm = 字节读取(g_cg_stream_path, 0, 67108864);
+   创建 AsmResult:msar;
+   msar = assemble(stream_asm);
+   设 mswrc = write_coff(msar, output_file);
+   如果(mswrc < 0){
+    错误打印("杂鱼~ [模块编译] 流式写 obj 失败: " + output_file);
+    返回值 1;
+   };
+   如果(dump_asm == 1){
+    设 dumped = 字节读取(g_cg_stream_path, 0, 67108864);
+    打印(dumped);
+   };
+  }否则{
+   如果(dump_asm == 1){ 打印(asm_out); };
+   创建 AsmResult:mar;
+   mar = assemble(asm_out);
+   设 mwrc = write_coff(mar, output_file);
+   如果(mwrc < 0){
+    错误打印("杂鱼~ [模块编译] 写模块 obj 失败: " + output_file);
+    返回值 1;
+   };
+  };
+  模块_写元数据(模块_元数据路径(output_file), src);
+  内存报告("after-module-write");
+  计时报告("after-module-write");
+  汇编("extern atl_sys_exit");
+  汇编("xor rcx, rcx");
+  汇编("sub rsp, 32");
+  汇编("call atl_sys_exit");
+  返回值 0;
+ };
+ 如果(g_stream_mode == 1 && (no_extern == 1 || exe_mode == 1 || g_dll_mode == 1)){
+  如果(g_error_count > 0){
+   错误打印("杂鱼~ 一共 " + g_error_count + " 个错误 —— 不产出目标文件。欧尼酱,就这?回去重修吧");
+   返回值 1;
+  };
+  设 sobj = output_file + ".stream.obj";
+  设 stream_asm2 = 字节读取(g_cg_stream_path, 0, 67108864);
+  创建 AsmResult:sar2;
+  sar2 = assemble(stream_asm2);
+  设 swrc2 = write_coff(sar2, sobj);
+  如果(swrc2 < 0){
+   错误打印("杂鱼~ [流式编译] 写 obj 失败: " + sobj);
+   返回值 1;
+  };
+  创建 LinkModule:smod;
+  smod = parse_coff(sobj);
+  设 srt = rt路径();
+  如果(文件大小(srt) <= 0){
+   错误打印("杂鱼~ [流式编译] 找不到运行时目标文件 atl_rt.obj");
+   返回值 1;
+  };
+  创建 ArrayList:sobj_files;
+  sobj_files.添加(srt);
+  设 eo3 = 0;
+  循环(eo3 < extra_objs.长度()){
+  设 eo3f = extra_objs.获取(eo3);
+  如果(文件大小(eo3f) <= 0){
+  报错("[编译错误] 附加输入不是有效文件(缺失或为空): " + eo3f);
+  }否则{
+  sobj_files.添加(eo3f);
+  };
+   eo3 = eo3 + 1;
+  };
+  如果(g_error_count > 0){ 返回值 1; };
+  g_link_dll_mode = g_dll_mode;
+  g_link_proxy_path = proxy_path;
+  g_link_output_name = 文件名(output_file);
+  link(smod, sobj_files, output_file);
+  返回值 0;
+ };
+	如果(no_extern == 1 || exe_mode == 1 || g_dll_mode == 1){
+
+	如果(g_error_count > 0){
+	错误打印("杂鱼~ 一共 " + g_error_count + " 个错误 —— 不产出目标文件。欧尼酱,就这?回去重修吧");
+	汇编("extern atl_sys_exit");
+	汇编("mov rcx, 1");
+	汇编("sub rsp, 32");
+	汇编("call atl_sys_exit");
+	返回值 1;
+	};
+	内存报告("before-assemble");
+	计时报告("before-assemble");
+	如果(dump_asm == 1){ 打印(asm_out); };
+	汇编("extern rt_gc_force_off");
+	汇编("sub rsp, 32");
+	汇编("call rt_gc_force_off");
+	汇编("add rsp, 32");
+	尝试{
+创建 AsmResult:ar;
+ar = assemble(asm_out);
+内存报告("after-assemble");
+计时报告("after-assemble");
+设 wrc2 = write_coff(ar, "_compile_tmp.obj");
+内存报告("after-writecoff");
+计时报告("after-writecoff");
+如果(wrc2 < 0){
+错误打印("杂鱼~ [汇编错误] 写临时 obj 失败 —— 欧尼酱真是废物,这都解决不了?");
+返回值 1;
+};
+创建 LinkModule:umod;
+umod = parse_coff("_compile_tmp.obj");
+内存报告("after-to-module");
+计时报告("after-to-module");
+设 rt2 = rt路径();
+如果(文件大小(rt2) <= 0){
+错误打印("杂鱼~ [编译错误] 找不到运行时目标文件 atl_rt.obj —— 它必须在 AT-V2.exe 同目录或当前目录(用 ATflash.exe 则自动从自身释放)");
+返回值 1;
+};
+创建 ArrayList:obj_files;
+obj_files.添加(rt2);
+设 eo2 = 0;
+循环(eo2 < extra_objs.长度()){
+	设 eo2f = extra_objs.获取(eo2);
+	如果(文件大小(eo2f) <= 0){
+	报错("[编译错误] 附加输入不是有效文件(缺失或为空): " + eo2f);
+	}否则{
+	obj_files.添加(eo2f);
+	};
+	eo2 = eo2 + 1;
+};
+如果(g_error_count > 0){ 返回值 1; };
+ g_link_dll_mode = g_dll_mode;
+ g_link_proxy_path = proxy_path;
+ g_link_output_name = 文件名(output_file);
+	link(umod, obj_files, output_file);
+内存报告("after-link");
+计时报告("after-link");
+}捕获(错误){
+	错误打印("杂鱼~ [编译错误] 编译器内部异常: " + 错误.信息 + " 第" + 错误.行号 + "行 —— 欧尼酱真是废物,这都解决不了?");
+};
+	汇编("extern rt_gc_force_on");
+	汇编("sub rsp, 32");
+	汇编("call rt_gc_force_on");
+	汇编("add rsp, 32");
+	 }否则{
+打印(asm_out);
+};
+如果(g_error_count > 0){
+错误打印("杂鱼~ 一共 " + g_error_count + " 个错误。欧尼酱,就这?回去重修吧");
+汇编("extern atl_sys_exit");
+汇编("mov rcx, 1");
+汇编("sub rsp, 32");
+汇编("call atl_sys_exit");
+返回值 1;
+};
+汇编("extern atl_sys_exit");
+汇编("xor rcx, rcx");
+汇编("sub rsp, 32");
+汇编("call atl_sys_exit");
+返回值 0;
+};
+};

@@ -1,0 +1,37 @@
+设 TAGP_MASK  = 7;
+
+设 TAGP_INT   = 1;
+设 TAGP_NULL  = 3;
+设 TAGP_FALSE = 5;
+设 TAGP_TRUE  = 7;
+
+声明 tagp是立即数(v){
+    如果(v & 1){ 返回值 1; };
+    返回值 0;
+};
+
+声明 tagp是小整数(v){
+    如果((v & TAGP_MASK) == TAGP_INT){ 返回值 1; };
+    返回值 0;
+};
+
+声明 tagp整数(x){
+    返回值 (x << 3) | TAGP_INT;
+};
+
+声明 tagp整数值(v){
+    返回值 v >> 3;
+};
+
+声明 tagp空(){ 返回值 TAGP_NULL; };
+声明 tagp假(){ 返回值 TAGP_FALSE; };
+声明 tagp真(){ 返回值 TAGP_TRUE; };
+
+声明 tagp是空(v){ 如果(v == TAGP_NULL){ 返回值 1; }; 返回值 0; };
+声明 tagp是假(v){ 如果(v == TAGP_FALSE){ 返回值 1; }; 返回值 0; };
+声明 tagp是真(v){ 如果(v == TAGP_TRUE){ 返回值 1; }; 返回值 0; };
+
+声明 tagp是对象(v){
+    如果(v & 1){ 返回值 0; };
+    返回值 1;
+};
