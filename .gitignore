@@ -2,6 +2,7 @@
 *.obj
 *.asm
 *.exe
+*.dll
 *.pdb
 *.ilk
 *.lib
@@ -9,28 +10,28 @@
 *.log
 *.err
 *.out
+*.zip
+*.tmp
+*.bak
+*.bak*
+*.orig
+*.rej
 
-# 中间目录与缓存
+# 临时目录与缓存
 _*/
 temp/
+.temp/
 .atcache/
 __pycache__/
+*.pyc
 .vs/
 .vscode/
+$*
 
-# 自举种子需要入库
-!bootstrap/AT-V2.exe
-!bootstrap/atl_rt.obj
-
-
-# AUI3 预编译产物需要入库
-!atl_aui3.obj
-!atl_aui3_backends.dll
-!atl_aui3_selftest.exe
-
-# 根目录种子与图形层产物需要入库
+# 需要入库的预编译产物
 !AT-V2.exe
 !atl_rt.obj
+!atl_rt_ctl.obj
 !atl_aui3.obj
 !atl_aui3_backends.dll
 !atl_aui3_selftest.exe
