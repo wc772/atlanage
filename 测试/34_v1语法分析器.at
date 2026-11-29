@@ -1,4 +1,4 @@
-﻿// 测试 v1.0 语法分析器
-引用.文件(../self-hosted/atl_ds.at);
-引用.文件(../self-hosted/atl_lexer.at);
-引用.文件(../self-hosted/atl_parser.at);
+// 测试 v1.0 语法分析器
+引用.文件(../编译器/atl_ds.at);
+引用.文件(../编译器/atl_lexer.at);
+引用.文件(../编译器/atl_parser.at);

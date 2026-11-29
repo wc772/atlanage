@@ -1,8 +1,8 @@
-﻿// 测试 v1.0 语义分析器
-引用.文件(../self-hosted/atl_ds.at);
-引用.文件(../self-hosted/atl_lexer.at);
-引用.文件(../self-hosted/atl_parser.at);
-引用.文件(../self-hosted/atl_semantic.at);
+// 测试 v1.0 语义分析器
+引用.文件(../编译器/atl_ds.at);
+引用.文件(../编译器/atl_lexer.at);
+引用.文件(../编译器/atl_parser.at);
+引用.文件(../编译器/atl_semantic.at);
 
 类 语义测试 {
 公开:
