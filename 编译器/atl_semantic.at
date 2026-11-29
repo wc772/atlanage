@@ -22,7 +22,10 @@
 设 SN_MEM_BUILTIN = 21;
 设 SN_MEM_STATIC_FIELD = 22;
 设 SN_RESULT_CHAIN = 23;
-设 SN_MEM_STRBYTES = 24;
+设 SN_MEM_STRBYTES = 24;   // round 76：`s.字节数`（UTF-8 字节长，零 NUL 扫描）
+设 SN_LAMBDA_G = 25;       // AT-18：全局槽里的函数值（顶层 `设 闭包 = 函数(...){...}` 后 `闭包(...)`）
+设 SN_SELF_VIRT = 26;      // AT-17：基类方法里的裸方法调用 → 在 this 上做**动态派发**
+                           // 旧行为按静态绑定直调基类实现（`矩形:0` 就是这么来的）。
 设 B_PRINT = 1;
 设 B_ERRPRINT = 2;
 设 B_INPUT = 3;
@@ -85,13 +88,15 @@
 设 B_FP_BITS = 60;
 设 B_MKDIR = 61;
 设 B_MICROS = 62;
-
+// / round 47：**原语层（裸访问）**。口径已拍板「给 AT 一层原语/裸访问能力」
+// tag 分派挡住 62 个）。这五个是最小可用集：标签 / 读64 / 写64 / 读32 / 写32。
+// ABI 见 atl_rt.at 的 `__rt_defs_raw`：AT 值直接进出；整数参数是装箱 int（自取 +8）；
+// 整数返回一律装箱（rt_make_int）⇒ AT 侧可直接 `== 5`。
 设 B_RAW_TAG = 63;
 设 B_RAW_LOAD64 = 64;
 设 B_RAW_STORE64 = 65;
 设 B_RAW_LOAD32 = 66;
 设 B_RAW_STORE32 = 67;
-
 设 B_GC_SWITCH = 68;
 设 B_GC_IS_ON = 69;
 设 B_WRAP_ADD = 70;
@@ -103,6 +108,17 @@
 设 B_F32_ROUND = 76;
 设 B_F32_BITS = 77;
 设 B_F32_FROM_BITS = 78;
+// L1 区域 v2：栈式 bump-reset 区域（单线程）；暂停直方图由运行时记
+设 B_MM_REGION_ENTER = 79;
+设 B_MM_REGION_LEAVE = 80;
+设 B_MM_PAUSE_REPORT = 81;
+// ③ 扁平数值数组：定长、元素是**裸 int64** 的连续缓冲（免装箱）。
+// 布局 [+0]=tag(10) [+8]=长度 [+16]=数据指针（i64*）。
+// ⚠ 用的是"内置函数 + 内联发射"而不是新的下标语法：不动 AST_INDEX 那套快路径，
+设 B_IARR_NEW = 82;
+设 B_IARR_GET = 83;
+设 B_IARR_SET = 84;
+设 B_IARR_LEN = 85;
 设 SM_LEN = 1;
 设 SM_CONTAINS = 2;
 设 SM_SUB = 3;
@@ -139,7 +155,7 @@
 设 SM_DICT_GET = 34;
 设 SM_LIST_DEDUP = 36;
 设 SM_DICT_SET = 35;
-设 SM_CHAR_AT = 37;
+设 SM_CHAR_AT = 37;   // 字符串.字符(i) → 取第 i 个字符(与 s[i] 同一语义)
 设 MC_MATH_ADD = 1;
 设 MC_MATH_SUB = 2;
 设 MC_MATH_MUL = 3;
@@ -172,6 +188,24 @@
 设 MC_PROC_CREATE = 16;
 设 MC_PROC_WAIT = 17;
 设 MC_PROC_JOIN = 18;
+设 MC_ATG2_NEW = 240;
+设 MC_ATG2_RETAIN = 241;
+设 MC_ATG2_RELEASE = 242;
+设 MC_ATG2_EDGE = 243;
+设 MC_ATG2_COLLECT = 244;
+设 MC_ATG2_ALIVE = 245;
+设 MC_PROC2_START = 250;
+设 MC_PROC2_WAIT = 251;
+设 MC_PROC2_EXIT = 252;
+设 MC_PROC2_TERM = 253;
+设 MC_PROC2_CLOSE = 254;
+设 MC_PROC2_START_OUT = 255;
+设 MC_PROC2_WAIT_OUT = 256;
+设 MC_PROC2_EXIT_OUT = 257;
+设 MC_PROC2_TERM_OUT = 258;
+设 MC_PROC2_CLOSE_OUT = 259;
+设 MC_PROC2_READ_OUT = 260;
+设 MC_PROC2_OUT_PTR = 261;
 设 MC_SYNC_LOCK = 19;
 设 MC_SYNC_UNLOCK = 20;
 设 MC_ATOMIC_INC = 21;
@@ -296,28 +330,28 @@
 设 MC_GL_WIN_SIZE = 140;
 设 MC_GL_MSG_PUMP = 141;
 设 MC_GL_EVENT_TAKE = 142;
-
 设 MC_SB_APPEND = 215;
 设 MC_SB_BUILD = 216;
 设 MC_SB_CLEAR = 217;
 设 MC_FILE_EXISTS = 218;
-
+// 任务五 标准库补齐: 哈希 / 环境变量 / 文件状态
 设 MC_HASH_CRC32 = 219;
 设 MC_SYS_GETENV = 220;
-设 MC_FILE_MTIME = 221;
-
+设 MC_FILE_MTIME = 221;   // 任务二: 文件.存在
+// 任务五续 标准库补齐: 目录判定 / 递归建目录
+// 起因: 仅靠"列父目录比对名字"无法区分文件与目录, 且绝对路径失效 —— 通配/建目录都因此误判
 设 MC_FILE_ISDIR = 222;
 设 MC_FILE_MKDIRP = 223;
-设 MC_FILE_SIZE = 224;
-设 MC_STR_BYTES = 225;
-
+设 MC_FILE_SIZE = 224;    // 别名: `文件大小`(裸名) 已存在, 但用户更常写 `文件.大小`
+设 MC_STR_BYTES = 225;    // round 76：`字符串.字节数(s)`（UTF-8 字节长）
+// DLL / 动态加载（Phase 1）
 设 MC_SYS_LOADLIB = 226;
 设 MC_SYS_GETPROC = 227;
 设 MC_SYS_GETPROC_ORD = 228;
 设 MC_SYS_MODULE = 229;
 设 MC_SYS_LASTERR = 230;
-设 MC_SYS_CALL_C = 231;
-设 MC_SYS_FREELIB = 232;
+设 MC_SYS_CALL_C = 231;    // Phase 2: 签名式通用 C FFI
+设 MC_SYS_FREELIB = 232;   // Phase 4: 系统.卸载库（FreeLibrary）
 类 SemClass {
 公开:
 设 name 存在;
@@ -334,17 +368,17 @@
 设 is_interface 存在;
 设 implements 存在;
 设 access 存在;
-设 is_cstruct 存在;
-设 cs_size 存在;
-设 cs_align 存在;
-设 cs_packed 存在;
-设 cs_typedecls 存在;
-设 cs_arrays 存在;
- 设 cs_offsets 存在;
- 设 cs_typecodes 存在;
- 设 is_extern 存在;
- 设 module_name 存在;
- 设 is_public 存在;
+设 is_cstruct 存在;      // 1 = C结构（C 兼容布局，按字节偏移访问）
+设 cs_size 存在;         // C结构 总大小（含尾部填充）
+设 cs_align 存在;        // C结构 有效对齐（对齐(n) / 紧凑 后的结果）
+设 cs_packed 存在;       // 1 = 紧凑
+设 cs_typedecls 存在;    // 字段类型名字符串列表
+设 cs_arrays 存在;       // 字段数组长度(0=标量)
+ 设 cs_offsets 存在;      // 字段字节偏移
+ 设 cs_typecodes 存在;    // 字段类型码(给代码生成/运行时用)
+ 设 is_extern 存在;       // 1 = 外部模块声明桩（不发射定义）
+ 设 module_name 存在;     // 所属模块名
+ 设 is_public 存在;       // 1 = 模块公开导出
  构造(){
 name = 空;
 parent = 空;
@@ -389,11 +423,11 @@ implements = 创建 ArrayList;
 设 vararg 存在;
  设 param_defaults 存在;
  设 sem_func 存在;
- 设 is_extern 存在;
- 设 extern_label 存在;
+ 设 is_extern 存在;       // 1 = 外部函数桩
+ 设 extern_label 存在;    // 链接期稳定符号
  设 module_name 存在;
  设 is_public 存在;
- 设 export_label 存在;
+ 设 export_label 存在;    // 本模块公开函数的稳定别名
  构造(){
 name = 空;
 owner = 空;
@@ -422,12 +456,31 @@ vararg = 0;
 设 type_cls 存在;
 设 type_kind 存在;
 设 is_const 存在;
+// 编译期类型流（atl_type_infer.at）：赋值 kind 位集合 / 赋值次数 / 转发次数 /
+// 是否发生重类型化 / 是否可安全视为单一 kind。只做优化注记，不改变默认语义。
+设 ti_mask 存在;
+设 ti_assigns 存在;
+设 ti_changes 存在;
+设 ti_forward 存在;
+设 ti_stable 存在;
+设 ti_escapes 存在;
+设 esc_ret 存在;   // 是否因**返回值**而逃逸（与其它逃逸来源区分开，报告里单独统计）
+// 这个局部是不是在**本函数体内被 `设` 显式声明**的。
+// 用途：`异步{}` 任务体里若**声明**了与外层同名的局部（典型是 `循环(设 i = 0; ...)` 的计数器），
+// 捕获变量、走盒化路径 ⇒ `i < N` 每轮 `call atl_int` 造盒子 ⇒ 4 线程 × 1 亿 = 4 亿个盒子 ⇒ OOM。
+设 declared 存在;
 构造(n){
 name = n;
 offset = 0;
 type_cls = 空;
 type_kind = 0;
 is_const = 0;
+ti_mask = 0;
+ti_assigns = 0;
+ti_changes = 0;
+ti_forward = 0;
+ti_stable = 0;
+ti_escapes = 0;
 };
 };
 类 SemFunc {
@@ -437,20 +490,22 @@ is_const = 0;
 设 frame_size 存在;
 设 locals 存在;
 设 ret_type_kind 存在;
-设 ret_type_cls 存在;
+设 ret_type_cls 存在;   // 缺陷 A：返回类（SemClass）；空=未知
 设 is_task_func 存在;
 设 is_top_func 存在;
 设 pkg_name 存在;
 设 param_names 存在;
-
-设 dom_closed 存在;
-设 dom_ret 存在;
+// DCS 域闭合分析（round 69；对应 C 侧 Pass 3.7）
+设 dom_closed 存在;   // 1=域闭合（可发快入口）
+设 dom_ret 存在;      // 1=返回域 INT；0=TOP/无值返回
 设 n_dom_params 存在;
-设 dom_params 存在;
-设 dom_reason 存在;
-设 dom_line 存在;
-设 dcs_off 存在;
-设 force_on 存在;
+设 dom_params 存在;   // ArrayList<int>：每参数域 DOM_INT(1)/DOM_TOP(0)
+设 dom_reason 存在;   // 首个不闭合原因
+设 dom_line 存在;     // 首个违例源码行
+设 dcs_off 存在;      // 源内注记：1=!推断:关（本函数不做任何特化，级联到使用其结果的调用方）
+设 force_on 存在;     // 源内注记：1=!推断:开（项目/全局挡位=R 时本函数仍参与特化；-nofastfn 不可越过）
+设 ti_int_ok 存在;    // 类型流：无调用 + 局部/返回全 int，可安全启用 __fast 整型 ABI
+设 captures 存在;      // 异步块捕获的外部局部：[ [名, 外层帧偏移, 域], ... ]
 构造(){
 owner_cls = 空;
 nparams = 0;
@@ -470,6 +525,8 @@ dom_reason = "";
 dom_line = 0;
 dcs_off = 0;
 force_on = 0;
+ti_int_ok = 0;
+captures = 创建 ArrayList;
 };
 };
 类 SemNode {
@@ -484,9 +541,10 @@ force_on = 0;
 设 modcall_id 存在;
 设 enum_val 存在;
 设 type_kind 存在;
-设 fast_call 存在;
-设 otc_id 存在;
-设 dyn7 存在;
+设 fast_call 存在;    // DCS 该调用点可走 __fast（round 70 codegen 消费）
+设 otc_id 存在;       // RAI a：⊤ 调用点信念槽号（0=无）
+设 dyn7 存在;         // 缺陷 B1：未知类型接收者的 strmethod 调用，tag==7 实例改走动态派发
+设 vname 存在;        // AT-17：SN_SELF_VIRT 的方法名（在 this 上动态派发）
 构造(k){
 kind = k;
 offset = 0;
@@ -501,6 +559,7 @@ type_kind = 0;
 fast_call = 0;
 otc_id = 0;
 dyn7 = 0;
+vname = 空;
 };
 };
 类 SemEntry {
@@ -514,8 +573,17 @@ method = m;
 };
 设 g_sem_classes = [];
 设 g_sem_funcs = [];
+// 诊断开关：`-debug` 时由 atlv1.at 置 1，sem 各子阶段打一行 [mem:]（默认 0 = 零输出）。
+// 为什么不在本文件直接读 g_debug_mode：它声明在 atlv1.at，而 `测试/34_*`、`测试/35_*`
+// 会只包含部分模块单独编译本文件 ⇒ 直接引用会报「未定义的标识符」。
+设 g_sem_dbg_mem = 0;
 设 g_sem_hooks = [];
 设 g_sem_lambdas = [];
+// AT-06：异步任务体有自己的 SemFunc（resolve_node 里 async_func = vf），
+// 但 vf 不在 g_sem_funcs/g_sem_hooks/methods 里 ⇒ 从来不过类型分析，
+// 任务体局部一律装箱（并发下每轮迭代都走池分配 + 全局原子 ⇒ 争用）。
+// 这里把 AST_ASYNC 节点登记下来，交给 sem_type_pass_funcs 按 vf 跑一遍。
+设 g_sem_tasks = [];
 设 g_sem_globals = [];
 设 g_sem_global_decls = [];
 设 g_sem_global_types = [];
@@ -527,7 +595,7 @@ method = m;
  设 g_sem_global_type_names = [];
  设 g_sem_module_name = "";
  设 g_sem_module_exports = [];
-
+// 导出签名（由驱动在 展开导出 后同步进来；本模块不直接依赖 atlv1.at 的全局，
 设 g_sem_export_funcs = [];
 设 g_sem_export_sigs = [];
 设 g_sem_top_func 存在;
@@ -661,6 +729,53 @@ i = i + 1;
 返回值 sem_find_method(c.parent_cls, name);
 };
 返回值 空;
+};
+// AT-17：虚派发表
+// 判据很小：只有当**某个子类（或更深后代）定义了同名方法**时，
+// 基类方法体里的裸调用 `面积()` 才必须动态派发到实际类型；没有覆盖就是静态直调
+设 g_sem_virt_names = [];
+设 g_sem_cur_method = 空;      // 当前正在做语义分析的方法（只有实例方法才有 this）
+设 g_sem_enclosing_func = 空;  // 正在解析的异步块的**外层函数**（捕获用）
+声明 sem_list_has(lst, s){
+设 i = 0;
+循环(i < lst.长度()){
+如果(lst.获取(i) == s){ 返回值 1; };
+i = i + 1;
+};
+返回值 0;
+};
+声明 sem_is_subclass_of(c, base){
+设 cur = c;
+设 guard = 0;
+循环(guard < 64 && cur != 空){
+如果(cur == base){ 返回值 1; };
+cur = cur.parent_cls;
+guard = guard + 1;
+};
+返回值 0;
+};
+声明 sem_build_virt_names(){
+g_sem_virt_names = [];
+设 i = 0;
+循环(i < g_sem_classes.长度()){
+创建 SemClass:c;
+c = g_sem_classes.获取(i);
+如果(c != 空 && c.parent_cls != 空){
+设 j = 0;
+循环(j < c.methods.长度()){
+创建 SemMethod:mm;
+mm = c.methods.获取(j);
+如果(mm.name != 空 && mm.is_static == 0 &&
+   sem_find_method(c.parent_cls, mm.name) != 空 &&
+   sem_list_has(g_sem_virt_names, mm.name) == 0){
+g_sem_virt_names.添加(mm.name);
+};
+j = j + 1;
+};
+};
+i = i + 1;
+};
+返回值 0;
 };
 声明 sem_find_topfunc(name){
 如果(name == 空){ 返回值 空; };
@@ -844,24 +959,32 @@ local = l;
 如果(name == "浮点位数"){ 返回值 B_FP_BITS; };
 如果(name == "成功"){ 返回值 B_OK; };
 如果(name == "失败"){ 返回值 B_FAIL; };
-
+// 原语层：AT 的名字用**扁平前缀** `原始*`（与 字典获取/内存报告 同风格，
+// 不用点号 —— 点号会被解析成对象方法调用）。
 如果(name == "原始标签"){ 返回值 B_RAW_TAG; };
 如果(name == "原始读64"){ 返回值 B_RAW_LOAD64; };
 如果(name == "原始写64"){ 返回值 B_RAW_STORE64; };
 如果(name == "原始读32"){ 返回值 B_RAW_LOAD32; };
 如果(name == "原始写32"){ 返回值 B_RAW_STORE32; };
-
+// P0：GC 开关（返回旧值 / 当前值，装箱 int）
 	如果(name == "GC开关"){ 返回值 B_GC_SWITCH; };
 	如果(name == "GC状态"){ 返回值 B_GC_IS_ON; };
 	如果(name == "包装加"){ 返回值 B_WRAP_ADD; };
+	如果(name == "数值数组"){ 返回值 B_IARR_NEW; };
+	如果(name == "数值取"){ 返回值 B_IARR_GET; };
+	如果(name == "数值设"){ 返回值 B_IARR_SET; };
+	如果(name == "数值长"){ 返回值 B_IARR_LEN; };
 	如果(name == "包装减"){ 返回值 B_WRAP_SUB; };
 	如果(name == "包装乘"){ 返回值 B_WRAP_MUL; };
 	如果(name == "算术右移"){ 返回值 B_ARITH_SHR; };
 	如果(name == "有符号取模"){ 返回值 B_SIGNED_MOD; };
 	如果(name == "截断到i32"){ 返回值 B_SAT_I32; };
-	如果(name == "单精度"){ 返回值 B_F32_ROUND; };
-	如果(name == "单精度位"){ 返回值 B_F32_BITS; };
-	如果(name == "从单精度位"){ 返回值 B_F32_FROM_BITS; };
+如果(name == "单精度"){ 返回值 B_F32_ROUND; };
+如果(name == "单精度位"){ 返回值 B_F32_BITS; };
+如果(name == "从单精度位"){ 返回值 B_F32_FROM_BITS; };
+如果(name == "区域进入"){ 返回值 B_MM_REGION_ENTER; };
+如果(name == "区域离开"){ 返回值 B_MM_REGION_LEAVE; };
+如果(name == "暂停报告"){ 返回值 B_MM_PAUSE_REPORT; };
 返回值 0;
 };
 声明 irf_lookup_strmethod(name){
@@ -901,7 +1024,8 @@ local = l;
 如果(name == "归并"){ 返回值 SM_LIST_REDUCE; };
 返回值 0;
 };
-
+// 缺陷 B1：程序里是否有某个类定义了名为 name 的方法（决定 strmethod 调用点要不要
+// 带运行期 tag==7 动态派发分支；没有同名类方法时维持纯原生助手路径，零开销）。
 声明 sem_any_class_has_method(name){
 设 i = 0;
 循环(i < g_sem_classes.长度()){
@@ -973,9 +1097,27 @@ i = i + 1;
 如果(name == "进程.创建"){ 返回值 MC_PROC_CREATE; };
 如果(name == "进程.等待"){ 返回值 MC_PROC_WAIT; };
 如果(name == "进程.合并"){ 返回值 MC_PROC_JOIN; };
-如果(name == "进程.加入"){ 返回值 MC_PROC_JOIN; };
+如果(name == "进程.加入"){ 返回值 MC_PROC_JOIN; };  // C 参考 semantic.c:966 侧别名, AT 侧漏注册
 如果(name == "进程.自身"){ 返回值 MC_THREAD_ID; };
 如果(name == "进程.自身编号"){ 返回值 MC_THREAD_ID; };
+如果(name == "ATG.新建"){ 返回值 MC_ATG2_NEW; };
+如果(name == "ATG.保留"){ 返回值 MC_ATG2_RETAIN; };
+如果(name == "ATG.释放"){ 返回值 MC_ATG2_RELEASE; };
+如果(name == "ATG.连边"){ 返回值 MC_ATG2_EDGE; };
+如果(name == "ATG.收集"){ 返回值 MC_ATG2_COLLECT; };
+如果(name == "ATG.存活"){ 返回值 MC_ATG2_ALIVE; };
+如果(name == "子进程.启动"){ 返回值 MC_PROC2_START; };
+如果(name == "子进程.等待"){ 返回值 MC_PROC2_WAIT; };
+如果(name == "子进程.退出码"){ 返回值 MC_PROC2_EXIT; };
+如果(name == "子进程.终止"){ 返回值 MC_PROC2_TERM; };
+如果(name == "子进程.关闭"){ 返回值 MC_PROC2_CLOSE; };
+如果(name == "子进程.启动输出"){ 返回值 MC_PROC2_START_OUT; };
+如果(name == "子进程.等待输出"){ 返回值 MC_PROC2_WAIT_OUT; };
+如果(name == "子进程.退出码输出"){ 返回值 MC_PROC2_EXIT_OUT; };
+如果(name == "子进程.终止输出"){ 返回值 MC_PROC2_TERM_OUT; };
+如果(name == "子进程.关闭输出"){ 返回值 MC_PROC2_CLOSE_OUT; };
+如果(name == "子进程.读取输出"){ 返回值 MC_PROC2_READ_OUT; };
+如果(name == "子进程.输出指针"){ 返回值 MC_PROC2_OUT_PTR; };
 如果(name == "同步.锁创建"){ 返回值 MC_SYNC_LOCK_CREATE; };
 如果(name == "同步.加锁"){ 返回值 MC_SYNC_LOCK; };
 如果(name == "同步.锁获取"){ 返回值 MC_SYNC_LOCK; };
@@ -987,14 +1129,14 @@ i = i + 1;
 如果(name == "通道.创建"){ 返回值 MC_CHAN_NEW; };
 如果(name == "通道.发送"){ 返回值 MC_CHAN_SEND; };
 如果(name == "通道.接收"){ 返回值 MC_CHAN_RECV; };
-如果(name == "道.创建"){ 返回值 MC_CHAN_NEW; };
+如果(name == "道.创建"){ 返回值 MC_CHAN_NEW; };  // 兼容旧拼写
 如果(name == "道.发送"){ 返回值 MC_CHAN_SEND; };
 如果(name == "道.接收"){ 返回值 MC_CHAN_RECV; };
 如果(name == "内存.分配"){ 返回值 MC_MEM_ALLOC; };
 如果(name == "内存.释放"){ 返回值 MC_MEM_FREE; };
 如果(name == "内存.再分配"){ 返回值 MC_MEM_REALLOC; };
 如果(name == "内存.分配可执行内存"){ 返回值 MC_MEM_ALLOC_EXEC; };
-如果(name == "内存.分配可执行"){ 返回值 MC_MEM_ALLOC_EXEC; };
+如果(name == "内存.分配可执行"){ 返回值 MC_MEM_ALLOC_EXEC; };  // 介绍.md 用法别名(C 参考 semantic.c:967 有, AT 侧漏注册)
 如果(name == "内存.设为可执行"){ 返回值 MC_MEM_SET_EXEC; };
 如果(name == "内存.读字节"){ 返回值 MC_MEM_READBYTE; };
 如果(name == "内存.写字节"){ 返回值 MC_MEM_WRITEBYTE; };
@@ -1017,11 +1159,11 @@ i = i + 1;
 如果(name == "正则.匹配"){ 返回值 MC_REGEX_MATCH; };
 如果(name == "文件.创建"){ 返回值 MC_FILE_CREATE; };
 如果(name == "文件.有没有"){ 返回值 MC_FILE_EXISTS; };
-
+// 任务五 标准库补齐
 如果(name == "哈希.CRC32"){ 返回值 MC_HASH_CRC32; };
 如果(name == "系统.读环境"){ 返回值 MC_SYS_GETENV; };
-如果(name == "文件.修改时间"){ 返回值 MC_FILE_MTIME; };
-
+如果(name == "文件.修改时间"){ 返回值 MC_FILE_MTIME; };   // 注: 不能叫 文件.存在 —— `存在` 是词法器关键字(TOK_EXIST)
+// 任务五续
 如果(name == "文件.是目录"){ 返回值 MC_FILE_ISDIR; };
 如果(name == "文件.建目录"){ 返回值 MC_FILE_MKDIRP; };
 如果(name == "文件.大小"){ 返回值 MC_FILE_SIZE; };
@@ -1140,14 +1282,15 @@ i = i + 1;
 如果(name == "VK.内存.写浮点"){ 返回值 MC_GPU_MEM_WRITEF; };
 如果(name == "VK.内存.写字符串"){ 返回值 MC_GPU_MEM_PUTS; };
 如果(name == "字符串.从内存"){ 返回值 MC_STR_FROM_MEM; };
-如果(name == "字符串.包含"){ 返回值 MC_STR_CONTAINS; };
-
+如果(name == "字符串.包含"){ 返回值 MC_STR_CONTAINS; };   // 命名空间形式(接收者=首参, )
+// 导致 字符串构建.追加/构建/清空 被静默吞掉(modcall_id=0 -> 返回空)。
+// 运行时 atl_sb_append/atl_sb_build/atl_sb_clear 一直存在, 只是语义层没接线。
 如果(name == "字符串构建.追加"){ 返回值 MC_SB_APPEND; };
 如果(name == "字符串构建.构建"){ 返回值 MC_SB_BUILD; };
 如果(name == "字符串构建.清空"){ 返回值 MC_SB_CLEAR; };
 返回值 0;
 };
-
+// C结构（Phase 2）：C 兼容结构体布局
 声明 sem_find_cstruct(name){
 如果(name == 空){ 返回值 空; };
 设 i = 0;
@@ -1169,7 +1312,7 @@ i = i + 1;
 };
 返回值 空;
 };
-
+// 字段类型码 → 占用字节数（供 Win64 八字节分类用）
 声明 语义_类型码宽(tc){
 如果(tc == 1 || tc == 2 || tc == 11){ 返回值 1; };
 如果(tc == 3 || tc == 4){ 返回值 2; };
@@ -1177,7 +1320,9 @@ i = i + 1;
 如果(tc == 5 || tc == 6){ 返回值 4; };
 返回值 8;
 };
-
+// Win64 八字节分类（简化：不处理 x87/long double）：
+// 返回 1 = INTEGER（走 GPR），2 = SSE（走 XMM）
+// eb = 0（低 8 字节）/ 1（高 8 字节）
 声明 语义_八字节类(cls, eb){
 如果(cls == 空){ 返回值 1; };
 设 i = 0;
@@ -1199,7 +1344,8 @@ i = i + 1;
 如果(saw_float == 1){ 返回值 2; };
 返回值 1;
 };
-
+// 结构是否全浮点（多数情况下用于快速判断；实际以 语义_八字节类 为准）
+// 从 `系统.调用C(..., "参数->C结构名")` 的签名里取出返回结构（用于局部类型推断）
 声明 语义_调用C返回结构(init){
 如果(init == 空 || init.type != AST_MODCALL){ 返回值 空; };
 如果(init.method_name != "调用C"){ 返回值 空; };
@@ -1258,20 +1404,22 @@ i = i + 1;
 如果(c != 空){ 返回值 13; };
 返回值 0;
 };
-
+// 布局：默认 MSVC 对齐 / 对齐(n) 当 #pragma pack(n) / 紧凑 = pack(1)
+// 导出签名里第 want 个参数若是 C结构（含 结构*），把结构类型带回给语义
+// （导出函数的形参没有类型标注，靠签名补静态类型，字段访问才能解析）
 声明 语义_签名去空白(s, a, b){
 循环(a < b && (s.字节(a) == 32 || s.字节(a) == 9)){ a = a + 1; };
 循环(b > a && (s.字节(b - 1) == 32 || s.字节(b - 1) == 9)){ b = b - 1; };
 如果(b <= a){ 返回值 ""; };
 返回值 s.字节子串(a, b);
 };
-
+// 注意: 不能用 atlv1.at 里的 字节长度 —— 跨模块前向函数引用在编译器内解析为空,
 声明 语义_字节长(s){
 设 i = 0;
 循环(s.字节(i) != 0){ i = i + 1; };
 返回值 i;
 };
-
+// C结构字段读的"域"：4=浮点 / 5=装箱整数 / 3=对象 —— 供返回域/局部域推断，
 声明 语义_字段域(cls, idx){
 	如果(cls == 空 || idx < 0 || idx >= cls.cs_typecodes.长度()){ 返回值 0; };
 	设 tc = cls.cs_typecodes.获取(idx);
@@ -1450,6 +1598,7 @@ i = i + 1;
 声明 collect_class(raw_node, pkg_name){
 创建 ASTNode:node;
 node = raw_node;
+
 创建 SemClass:c;
 c.name = node.cls_name;
 c.parent = node.cls_parent;
@@ -1533,7 +1682,20 @@ c.nfields = c.fields.长度();
 创建 ASTNode:n0;
 n0 = node;
 如果(n0.type == AST_LITERAL){ 返回值 1; };
-如果(n0.type == AST_NEW){ 返回值 1; };
+如果(n0.type == AST_NEW){
+// AT-09：`创建 X(实参)` 只有**全部实参都是纯初值**时才能提到全局初始化段。
+// 否则实参引用的顶层全局（如 `设 组集 样本 = [...]`，其列表字面量被判「不纯」而
+// 构造器里的打印出现在第一条顶层打印之前）。多算一次纯/不纯只是把它落回顶层语句段，
+// 源码顺序天然正确。
+如果(n0.new_args != 空){
+设 pai = 0;
+循环(pai < n0.new_args.长度()){
+如果(is_pure_init(n0.new_args.获取(pai)) == 0){ 返回值 0; };
+pai = pai + 1;
+};
+};
+返回值 1;
+};
 如果(n0.type == AST_LIST_DECL || n0.type == AST_ARRAY_DECL || n0.type == AST_GROUP_DECL){
 如果(n0.arr_init != 空){
 设 ei = 0;
@@ -1549,6 +1711,7 @@ ei = ei + 1;
 声明 collect_decl(raw_node){
  创建 ASTNode:node;
  node = raw_node;
+ 
  如果(node.type == AST_MODULE){
   g_sem_module_name = node.module_name;
  }又如果(node.type == AST_CLASS){
@@ -1632,12 +1795,12 @@ sm.param_defaults.添加(node.fn_param_defaults.获取(pd));
 pd = pd + 1;
 };
 };
-
 如果(sem_find_topfunc(node.fn_name) != 空){
-报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 函数「" + node.fn_name + "」重复声明 —— 同一个名字只能声明一次, 欧尼酱是不是复制粘贴忘了改名?");
+报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 函数「" + node.fn_name + "」重复声明 —— 同一个名字只能声明一次, ");
 };
 g_sem_funcs.添加(sm);
 }又如果(node.type == AST_PACKAGE){设 pkg_name = node.pkg_name;
+ 创建 ArrayList:pkg_stmts;   // AUI3：包内非声明语句 → 合成初始化函数
 设 cur_access = 0;
 如果(node.pkg_members != 空){
 设 pm = 0;
@@ -1675,7 +1838,7 @@ sm.param_defaults.添加(m.fn_param_defaults.获取(pd));
 pd = pd + 1;
 };
 };
-
+// 任务三: 包内函数重复声明检查(sm.name 已含包名前缀, 与顶层/其它包不会互相误报)
 如果(sem_find_topfunc(sm.name) != 空){
 报错("[语义错误] 第" + m.line + "行:第" + m.col + "列: 包「" + pkg_name + "」里的函数「" + m.fn_name + "」重复声明 —— 同一个名字只能声明一次");
 };
@@ -1713,14 +1876,46 @@ m.var_names.设置(vj, pkg_name + "." + vn);
 vj = vj + 1;
 };
 g_sem_global_decls.添加(m);
+}又如果(m.type == AST_MODULE){
+// `模块 名;` 已由 引用.导入 预处理器剥离；若仍出现则忽略，避免被当成可执行语句。
 }又如果(m.type == AST_PACKAGE){
 m.pkg_name = pkg_name + "." + m.pkg_name;
 collect_decl(m);
 }否则{
-警告("包「" + pkg_name + "」内不支持的成员类型，已忽略");
+pkg_stmts.添加(m);
 };
 pm = pm + 1;
 };
+};
+// AUI3：包内非声明语句 → 合成 text 初始化函数，并在包声明位置插入调用。
+// 这样 引用.导入 的模块顶层可执行代码按导入顺序执行，不需要额外约定。
+如果(pkg_stmts.长度() > 0){
+设 init_name = "text___pkginit_" + pkg_name.替换(".", "_");
+创建 ASTNode:initf(AST_FUNC, node.line, node.col);
+initf.fn_name = init_name;
+initf.ensure_fn_params();
+initf.is_public = 1;
+创建 ASTNode:initblk(AST_BLOCK, node.line, node.col);
+initblk.ensure_children();
+initblk.children = pkg_stmts;
+initf.then_block = initblk;
+创建 SemMethod:ism;
+ism.name = init_name;
+ism.owner = 空;
+ism.func = initf;
+ism.nparams = 0;
+ism.id = g_next_id;
+g_next_id = g_next_id + 1;
+ism.kind = 1;
+ism.access = ACCESS_PUBLIC;
+ism.pkg_name = pkg_name;
+g_sem_funcs.添加(ism);
+创建 ASTNode:icv(AST_VAR, node.line, node.col);
+icv.sval = init_name;
+创建 ASTNode:icall(AST_CALL, node.line, node.col);
+icall.callee = icv;
+icall.ensure_args();
+g_sem_top_exprs.添加(icall);
 };
 }又如果(node.type == AST_HOOK){
 创建 SemMethod:sm;
@@ -1874,7 +2069,7 @@ ci2 = ci2 + 1;
 g_sem_top_exprs.添加(node);
 };
 }又如果(node.type == AST_CSTRUCT){
-
+// 类型声明：布局/注册已由 collect_decl 完成，不产生运行期语句
 }又如果(node.type == AST_ASSIGN){
 设 is_new_global = 0;
 如果(node.lhs != 空 && node.lhs.type == AST_VAR && node.lhs.sval != 空 &&
@@ -1903,16 +2098,15 @@ g_sem_top_exprs.添加(node);
 }又如果(node.type == AST_LISTEN_EVENT){
 g_sem_top_exprs.添加(node);
 }又如果(node.type == AST_TRY){
-
 g_sem_top_exprs.添加(node);
 }又如果(node.type == AST_WAIT || node.type == AST_WAIT_TASK){
-
+// 编译成空操作(不睡、不报错、继续跑)。函数体内的语句走 collect_locals, 故一直正常。
 g_sem_top_exprs.添加(node);
-}又如果(node.type == AST_READFILE || node.type == AST_ASM || node.type == AST_ASYNC){
-
+}又如果(node.type == AST_READFILE || node.type == AST_ASM || node.type == AST_ASYNC || node.type == AST_FRAME_SEG){
+// 同类可执行语句, 同样曾被静默丢弃
 g_sem_top_exprs.添加(node);
 }否则{
-
+// 兜底: 顶层语句不再允许静默消失 —— 认不出来就报错, 而不是当它不存在
 报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 无法识别的顶层语句(节点类型 " + node.type + ")");
 };
 返回值 0;
@@ -1920,6 +2114,7 @@ g_sem_top_exprs.添加(node);
 声明 prescan_global_types(raw_node){
 创建 ASTNode:node;
 node = raw_node;
+
 如果(node == 空){ 返回值 0; };
 如果(node.type == AST_BLOCK){
 如果(node.children != 空){
@@ -2173,6 +2368,7 @@ i2 = i2 + 1;
 如果(raw_node == 空){ 返回值 0; };
 创建 ASTNode:node;
 node = raw_node;
+
 如果(node.type == AST_FUNC){
 如果(node.fn_name != 空 && node.fn_name != ""){
 创建 SemMethod:sm;
@@ -2219,6 +2415,8 @@ inits = node.var_inits;
 如果(sem_find_local(func, vn) == 空){
 设 nl = sem_add_local(func, vn);
 如果(node.is_const != 空 && node.is_const == 1){ nl.is_const = 1; };
+// 记号"本函数体里显式声明过" ⇒ 任务体的同名捕获判定要放行（见 ASYNC 分支）。
+nl.declared = 1;
 };
 };
 设 init = inits.获取(i);
@@ -2228,7 +2426,6 @@ collect_locals(init, func, cls);
 init_n = init;
 如果(init_n.type == AST_NEW && init_n.new_cls_name != 空){
 设 rc = sem_resolve_class_name(init_n.new_cls_name);
-
 如果(rc == 空){
 报错("[语义错误] 第" + init_n.line + "行:第" + init_n.col + "列: 未定义的类「" + init_n.new_cls_name + "」—— 检查拼写, 或先用「类 " + init_n.new_cls_name + " { ... }」声明");
 };
@@ -2239,14 +2436,19 @@ l2.type_cls = rc;
 };
 };
 }又如果(init_n.type == AST_MODCALL){
-
+// `设 v = 系统.调用C(..., "->C结构名")`：按签名返回类型补结构静态类型
 设 rc3 = 语义_调用C返回结构(init_n);
 如果(rc3 != 空){
 设 l3 = sem_find_local(func, vn);
 如果(l3 != 空){ l3.type_cls = rc3; };
 };
+}又如果(init_n.type == AST_FRAME_SEG){
+// AUI3 异步帧段作为表达式：局部静态类型 = 帧句柄，供 h.等待() 等解析。
+设 lfch = sem_find_local(func, vn);
+设 fch = sem_resolve_class_name("帧句柄");
+如果(lfch != 空 && fch != 空){ lfch.type_cls = fch; lfch.type_kind = 3; };
 }又如果(init_n.type == AST_CALL && init_n.callee != 空 && init_n.callee.type == AST_VAR){
-
+// 缺陷 A：`设 x = f()` —— 被调函数返回类已知时把静态类传给局部（方法派发用）
 设 tf0 = sem_find_topfunc(init_n.callee.sval);
 如果(tf0 != 空 && tf0.sem_func != 空 && tf0.sem_func.ret_type_cls != 空){
 设 l4 = sem_find_local(func, vn);
@@ -2279,7 +2481,8 @@ item = node.loop_item;
 设 vn = item.sval;
 如果(!(cls != 空 && sem_find_field(cls, vn) >= 0) &&
 sem_find_local(func, vn) == 空){
-sem_add_local(func, vn);
+设 fl = sem_add_local(func, vn);
+fl.declared = 1;   // foreach 的循环变量也是"本函数体内声明"
 };
 };
 };
@@ -2290,7 +2493,8 @@ item2 = node.loop_item2;
 设 vn2 = item2.sval;
 如果(!(cls != 空 && sem_find_field(cls, vn2) >= 0) &&
 sem_find_local(func, vn2) == 空){
-sem_add_local(func, vn2);
+设 fl2 = sem_add_local(func, vn2);
+fl2.declared = 1;
 };
 };
 };
@@ -2382,7 +2586,7 @@ rhs_node = node.rhs;
 创建 SemLocal:local;
 local = l;
 local.type_cls = rc;
-local.type_kind = 3;
+local.type_kind = 3;   // 缺陷 A：创建 X 的局部必须标成"对象"，否则返回值域为未知 → 调用点丢类型
 };
 如果(is_global != 0){
 sem_set_global_type(vn, rc);
@@ -2395,7 +2599,7 @@ sem_set_field_type(cls, fi, rc);
 };
 };
 }又如果(rhs_node != 空 && rhs_node.type == AST_MODCALL){
-
+// `x = 系统.调用C(..., "->C结构名")`
 设 rc4 = 语义_调用C返回结构(rhs_node);
 如果(rc4 != 空){
 如果(l != 空){
@@ -2537,6 +2741,7 @@ collect_locals(node.arr_init, func, cls);
 如果(sem_find_local(func, "s") == 空){
 sem_add_local(func, "s");
 };
+如果(node.rf_path_expr != 空){ collect_locals(node.rf_path_expr, func, cls); };
 collect_locals(node.rf_body, func, cls);
 返回值 0;
 };
@@ -2585,6 +2790,18 @@ fi_c = fi_c + 1;
 返回值 0;
 };
 如果(node.type == AST_WHEN){
+返回值 0;
+};
+如果(node.type == AST_FRAME_SEG){
+如果(node.frame_args != 空){
+设 fai = 0;
+循环(fai < node.frame_args.长度()){
+collect_locals(node.frame_args.获取(fai), func, cls);
+fai = fai + 1;
+};
+};
+如果(node.frame_count != 空){ collect_locals(node.frame_count, func, cls); };
+如果(node.then_block != 空){ collect_locals(node.then_block, func, cls); };
 返回值 0;
 };
 如果(node.type == AST_GAMES){
@@ -2660,17 +2877,19 @@ n.target_id = mm.id;
 返回值 n;
 };
 };
-
+// 颜色常量预定义 —— AUI V3 v1.0 6.1 #4 精确值（0xRRGGBB）
+// 76_后缀扩容 只做编译期契约、不断言颜色数值。
 设 颜色值 = 0 - 1;
-如果(name == "红"){ 颜色值 = 0x0000FF; }
+如果(name == "红"){ 颜色值 = 0xFF0000; }
 又如果(name == "绿"){ 颜色值 = 0x00FF00; }
-又如果(name == "蓝"){ 颜色值 = 0xFF0000; }
+又如果(name == "蓝"){ 颜色值 = 0x0000FF; }
 又如果(name == "白"){ 颜色值 = 0xFFFFFF; }
 又如果(name == "黑"){ 颜色值 = 0x000000; }
-又如果(name == "黄"){ 颜色值 = 0x00FFFF; }
-又如果(name == "紫"){ 颜色值 = 0xFF00FF; }
-又如果(name == "青"){ 颜色值 = 0xFFFF00; }
-又如果(name == "橙"){ 颜色值 = 0x00A5FF; }
+又如果(name == "黄"){ 颜色值 = 0xFFFF00; }
+又如果(name == "紫"){ 颜色值 = 0x800080; }
+又如果(name == "青"){ 颜色值 = 0x00FFFF; }
+又如果(name == "橙"){ 颜色值 = 0xFF8000; }
+又如果(name == "靛"){ 颜色值 = 0x4B0082; }
 又如果(name == "粉"){ 颜色值 = 0xCBC0FF; }
 又如果(name == "灰"){ 颜色值 = 0x808080; }
 又如果(name == "深蓝"){ 颜色值 = 0x1E1E2E; }
@@ -2681,13 +2900,61 @@ cn.enum_val = 颜色值;
 返回值 cn;
 };
 如果(name != "文件" && name != "内存" && name != "系统" && name != "JSON" && name != "模块" && name != "正则" && name != "绘制" && name != "games"){
+// 异步块捕获外部局部（按值，spawn 时快照）
+// 以前这里是硬错误："异步块是独立作用域，请改用全局变量"。工程上这等于把
+// "传参"这件事从语言里拿掉 —— 用户只能把所有输入搬成全局，既慢（全局槽是盒）
+// 又多线程共享写风险。现在改成**按值捕获**：spawn 时把当轮的值拷进任务帧，
+// 任务内看到的就是那一刻的快照（与 Go/JS 的按值语义一致，且不会悬垂栈帧）。
+如果(func != 空 && func.is_task_func == 1 && g_sem_enclosing_func != 空 && name != 空){
+创建 SemLocal:外局部;
+外局部 = sem_find_local(g_sem_enclosing_func, name);
+如果(外局部 != 空){
+设 已捕 = 0;
+设 扫捕 = 0;
+循环(扫捕 < func.captures.长度()){
+如果(func.captures.获取(扫捕).获取(0) == name){ 已捕 = 1; 跳出; };
+扫捕 = 扫捕 + 1;
+};
+如果(已捕 == 0){
+创建 SemLocal:新局部;
+新局部 = sem_add_local(func, name);
+新局部.type_kind = 外局部.type_kind;
+新局部.type_cls = 外局部.type_cls;
+新局部.offset = 0 - func.locals.长度() * 8;
+创建 ArrayList:捕行;
+捕行.添加(name);
+捕行.添加(外局部.offset);
+捕行.添加(外局部.type_kind);
+捕行.添加(g_sem_enclosing_func);   // 记下外层函数：类型推断之后要回来对齐表示
+func.captures.添加(捕行);
+};
+// 任务体内引用它 = 引用任务帧里的那个槽（内容由 spawn 时的环境块填好）
+创建 SemLocal:本局部;
+本局部 = sem_find_local(func, name);
+如果(本局部 != 空){
+创建 SemNode:cn2(SN_LOCAL);
+cn2.offset = 本局部.offset;
+cn2.type_kind = 本局部.type_kind;
+返回值 cn2;
+};
+};
+};
 如果(func != 空 && func.is_task_func == 1){
 报错("[语义错误] 第" + 行 + "行:第" + 列 + "列: 异步块不能访问外部局部/未定义变量 '" + name + "'——异步块是独立作用域,共享数据请用全局变量");
 }又如果(func != 空 && func.is_task_func == 2){
 报错("[语义错误] 第" + 行 + "行:第" + 列 + "列: 函数字面量不能访问外部局部/未定义变量 '" + name + "'——函数字面量是独立作用域(不捕获外层变量),共享数据请用全局变量");
 };
 };
-
+// 任务三: 未定义标识符必须报错, 不许再"警告+静默返回空"
+// 需要区分的两种情况:
+// a) 名字其实是内置命名空间 -> 提示"命名空间不能单独当变量用", 别写错
+// b) 真的没定义 -> 提示拼写或声明
+// c) 包名/命名空间接收者: 包名不是变量 —— 包成员以 "包名.名" 登记在
+// g_sem_funcs/g_sem_hooks/g_sem_globals, 接收者语义由 resolve_member/
+// resolve_methodcall 决定; 这里报"未定义的标识符"会把 `包名.成员` 整类误杀
+// (resolve_node 的 AST_MEMBER/AST_METHODCALL 分支会先解析接收者)。
+// C 参考对同一情形只给警告(c-atlanage/semantic.c:1600), 故此处也不该报错。
+// 修 8 例"包名未定义"(22/68*/70/72*/_pkgmin)。
 如果(name != 空){
 设 是包名前缀 = 0;
 设 扫包 = 0;
@@ -2723,7 +2990,8 @@ phx = g_sem_hooks.获取(扫包);
 name == "线程" || name == "通道" || name == "道" || name == "输入" || name == "界面" ||
 name == "主题" || name == "图形" || name == "图像" || name == "GL" || name == "VK" ||
 name == "字符串" || name == "字符串构建" || name == "正则" || name == "JSON" ||
-name == "内存" || name == "系统" || name == "文件" || name == "引用" || name == "模块"){
+name == "内存" || name == "系统" || name == "文件" || name == "引用" || name == "模块" ||
+name == "ATG" || name == "子进程"){
 报错("[语义错误] 第" + 行 + "行:第" + 列 + "列: 命名空间「" + name + "」不能单独当变量使用—— 要调函数请写成 " + name + ".函数名(参数)");
 }否则{
 报错("[语义错误] 第" + 行 + "行:第" + 列 + "列: 未定义的标识符「" + name + "」—— 检查拼写, 或先用「设 " + name + " = ...」声明");
@@ -2939,7 +3207,26 @@ n.n_args = n_args;
 如果(m != 空){
 创建 SemMethod:mm;
 mm = m;
-如果(sem_check_method_call(mm, cls, node.line, node.col) == 0){
+// AT-17：基类方法内的裸方法调用改成**虚派发**
+// 症状：基类 `描述(){ 返回值 名称 + ":" + 面积(); }` 里 `面积()` 被静态绑定到
+// 基类实现 ⇒ 对 矩形 实例输出 `矩形:0`（外部 `r.面积()` 却是 12）。
+// 修法：当 ① 调用点在实例方法体内 ② 目标是可覆盖的实例方法
+// ③ 程序里确有子类覆盖了它 —— 三者同时成立时，改成在 this 上动态派发。
+// ③ 是**静态去虚化**：没有覆盖就没有第二义，直调更快且不改旧产物。
+设 调用可用 = sem_check_method_call(mm, cls, node.line, node.col);
+// ⚠ sem_check_method_call 返回 **1 = 通过**、0 = 不匹配（那时原逻辑会退到动态派发）
+如果(调用可用 != 0 && g_sem_cur_method != 空 && g_sem_cur_method.kind == 0 &&
+   mm.is_static == 0 && mm.is_ctor == 0 && mm.name != 空 &&
+   sem_list_has(g_sem_virt_names, mm.name) == 1){
+创建 SemNode:vn(SN_SELF_VIRT);
+vn.n_args = n_args;
+vn.vname = mm.name;
+vn.target_id = mm.id;
+vn.cls = cls;
+如果(mm.sem_func != 空){ vn.type_kind = mm.sem_func.ret_type_kind; };
+返回值 vn;
+};
+如果(调用可用 == 0){
 创建 SemNode:dn(SN_DISPATCH);
 dn.n_args = n_args;
 返回值 dn;
@@ -2999,6 +3286,21 @@ n.offset = local.offset;
 n.n_args = n_args;
 返回值 n;
 };
+// 全局函数值落到 SN_DISPATCH，codegen 退化成 atl_method_call(null,…) ⇒ 得 空。
+// `sem_find_global` 返回 1 基全局槽号，与 irf_global_label 的入参一致。
+设 lg = sem_find_global(name);
+如果(lg >= 0){
+创建 SemNode:ng(SN_LAMBDA_G);
+ng.offset = lg;
+ng.n_args = n_args;
+返回值 ng;
+};
+// 不静默（AT-18 残余）：名字型 callee 走到这里 = 既不是内建/类方法/顶层函数/hook，
+// 也不是局部或全局变量。旧行为落到 SN_DISPATCH ⇒ codegen 发
+// `atl_method_call(null,…)`，只在**运行期**打一句"方法调用目标为空"。
+// 这里改成编译期硬报错。注意：`obj.m()` / `arr[i]()` / `(表达式)()` 的 callee
+// 不是 AST_VAR，走不到本分支，动态派发不受影响。
+报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 未知函数「" + name + "」—— 检查拼写，或先用「设 " + name + " = 函数(...){...}」声明");
 };
 创建 SemNode:n(SN_DISPATCH);
 n.n_args = n_args;
@@ -3250,7 +3552,8 @@ n.n_args = n_args;
 创建 SemNode:n(SN_STRMETHOD);
 n.strmethod_id = sm;
 n.n_args = n_args;
-
+// 缺陷 B1：接收者静态类型未知；若某个类定义了同名方法，标 dyn7 —— codegen 先看运行期
+// tag：类实例(tag=7)走 atl_method_call 真动态派发，其余（字符串/列表/字典/空）维持原生助手。
 n.dyn7 = sem_any_class_has_method(method);
 返回值 n;
 };
@@ -3327,7 +3630,7 @@ n2.offset = gi2;
 返回值 n;
 };
 如果(member == "字节数"){
-
+// round 76：UTF-8 字节长（对象 [+4] 的 writable 即 len+1，零 NUL 扫描）
 创建 SemNode:n(SN_MEM_STRBYTES);
 返回值 n;
 };
@@ -3374,7 +3677,7 @@ n.cls = c;
 };
 };
 };
-
+// 嵌套结构：接收者是成员访问（a.内.字段）→ 用接收者静态类型继续解析
 如果(obj != 空 && obj.type == AST_MEMBER){
 设 rt2 = sem_recv_static_type(obj, func, cls);
 如果(rt2 != 空 && rt2.is_cstruct == 1){
@@ -3415,6 +3718,7 @@ resolve_node(pop, func, cls);
 如果(raw_node == 空){ 返回值 0; };
 创建 ASTNode:node;
 node = raw_node;
+
 如果(node.type == AST_BLOCK){
 如果(node.children != 空){
 设 i = 0;
@@ -3443,6 +3747,11 @@ hn.type_kind = hkf.ret_type_kind;
 hn.type_kind = 0;
 };
 node.sem = hn;
+}否则{
+// AUI3 不再允许未知 hook/调用被静默忽略；引用.导入 漏展开也在这里暴露。
+如果(g_aui3_mode == 1){
+报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 未知函数/hook「" + node.method_name + "」—— AUI3 不允许静默忽略");
+};
 };
 如果(node.args != 空){
 设 i = 0;
@@ -3462,14 +3771,13 @@ resolve_node(node.lhs, func, cls);
 如果(node.type == AST_BINARY){
 resolve_node(node.lhs, func, cls);
 resolve_node(node.rhs, func, cls);
-
 如果(node.op == TOK_SLASH || node.op == TOK_PERCENT){
 设 rn2 = node.rhs;
 如果(rn2 != 空 && rn2.type == AST_LITERAL && rn2.op == LIT_INT && rn2.ival == 0){
 如果(node.op == TOK_SLASH){
-报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 除数为常量 0 —— 欧尼酱, 除以零在数学上没定义, 编译器也救不了");
+报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 除数为常量 0, 除以零在数学上没定义, 编译器也救不了");
 }否则{
-报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 取模的除数为常量 0 —— 欧尼酱, 取模的除数也是除数哦");
+报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 取模的除数为常量 0, 取模的除数也是除数哦");
 };
 };
 };
@@ -3631,16 +3939,47 @@ vi = vi + 1;
 创建 SemLocal:vl2;
 vl2 = vf.locals.获取(vj2);
 vl2.offset = -(vj2 + 1) * 8;
+// 同名遮蔽：任务体里**赋值过**的名字会被 collect_locals 收成任务局部，
+// 于是 `异步{ x = 1; 用(x); }` 的读会读到未初始化的槽（垃圾），既不是外层值也不是 0。
+// 这里把"任务局部 && 外层也有同名局部"的名字一并登记成捕获：
+// spawn 时先填外层当前值 ⇒ 读得到的是快照，之后的写只改副本（不再是 garbage）。
+如果(func != 空){
+创建 SemLocal:外层同名;
+外层同名 = sem_find_local(func, vl2.name);
+// **任务体自己声明过**的同名局部不是捕获，是遮蔽。
+// 走盒化路径 ⇒ 条件 `i < N` 每轮 `call atl_int` ⇒ 4 线程 × 1 亿 = 4 亿个盒子 ⇒ OOM。
+// 判据用 collect_locals 打的 declared 记号：显式 `设`（含循环头、foreach 变量）才算声明；
+如果(外层同名 != 空 && vl2.declared != 1){
+设 已有 = 0;
+设 sk = 0;
+循环(sk < vf.captures.长度()){
+如果(vf.captures.获取(sk).获取(0) == vl2.name){ 已有 = 1; 跳出; };
+sk = sk + 1;
+};
+如果(已有 == 0){
+创建 ArrayList:行2;
+行2.添加(vl2.name);
+行2.添加(外层同名.offset);
+行2.添加(外层同名.type_kind);
+行2.添加(func);
+vf.captures.添加(行2);
+};
+};
+};
 vj2 = vj2 + 1;
 };
 如果(ac != 空){
 设 vk = 0;
+设 旧外层 = g_sem_enclosing_func;
+g_sem_enclosing_func = func;
 循环(vk < ac.长度()){
 resolve_node(ac.获取(vk), vf, 空);
 vk = vk + 1;
 };
+g_sem_enclosing_func = 旧外层;
 };
 node.async_func = vf;
+如果(g_sem_tasks != 空){ g_sem_tasks.添加(node); };
 返回值 0;
 };
 如果(node.type == AST_MEMBER){
@@ -3711,8 +4050,11 @@ resolve_node(node.block_arg, func, cls);
 如果(node.args != 空){ na = node.args.长度(); };
 设 mid = mid0;
 如果(mid == 0){
-如果(node.mod_name == "界面" || node.mod_name == "主题"){
-设 ui_fn = sem_find_topfunc(node.mod_name + "_" + node.method_name);
+// 覆盖 图形.层/图形.创建、窗.闭/填充、加.图片、获取.ID、界面.*、主题.* 等；
+// 找不到时仍走原有的“未知函数”报错，不会静默。
+// 旧 MC_GFX/MC_GL 名称（图形.绘制.* 等）在 lookup_modcall 已命中 mid，不受影响。
+设 key2 = node.method_name.替换(".", "_");
+设 ui_fn = sem_find_topfunc(node.mod_name + "_" + key2);
 如果(ui_fn != 空){
 创建 SemMethod:uim;
 uim = ui_fn;
@@ -3727,7 +4069,6 @@ uin.type_kind = uim.sem_func.ret_type_kind;
 append_ui_block_end(node.block_arg, func, cls);
 node.sem = uin;
 返回值 0;
-};
 };
 设 ph = sem_find_hook(mname);
 如果(ph != 空){
@@ -3762,7 +4103,7 @@ node.sem = nt;
 mn.modcall_id = mid;
 mn.n_args = na;
 node.sem = mn;
-
+// 任务三: 未知 modcall 必须报错, 不许再静默返回空
 如果(mid == 0){
 报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 未知函数「" + node.mod_name + "." + node.method_name + "」—— 该命名空间下没有这个函数(拼错了? 还是尚未实现?)");
 };
@@ -3831,7 +4172,6 @@ sem_analyze_func_sm(node, 空, sm);
 报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: C结构「" + c.name + "」只有 " + c.nfields + " 个字段, 却给了 " + na + " 个初值");
 };
 };
-
 如果(c == 空){
 报错("[语义错误] 第" + node.line + "行:第" + node.col + "列: 未定义的类「" + node.new_cls_name + "」—— 检查拼写, 或先用「类 " + node.new_cls_name + " { ... }」声明");
 };
@@ -3874,6 +4214,9 @@ i = i + 1;
 返回值 0;
 };
 如果(node.type == AST_READFILE){
+如果(node.rf_path_expr != 空){
+resolve_node(node.rf_path_expr, func, cls);
+};
 如果(node.rf_body != 空){
 resolve_node(node.rf_body, func, cls);
 };
@@ -4044,6 +4387,24 @@ node.sem = wc_r.sem;
 resolve_node(node.then_block, func, cls);
 返回值 0;
 };
+如果(node.type == AST_FRAME_SEG){
+如果(node.frame_args != 空){
+设 fri = 0;
+循环(fri < node.frame_args.长度()){
+resolve_node(node.frame_args.获取(fri), func, cls);
+fri = fri + 1;
+};
+};
+如果(node.frame_count != 空){ resolve_node(node.frame_count, func, cls); };
+如果(node.then_block != 空){ resolve_node(node.then_block, func, cls); };
+如果(node.frame_kind == "异步.始"){
+创建 SemNode:fsem(SN_CLASS);
+设 fch0 = sem_resolve_class_name("帧句柄");
+如果(fch0 != 空){ fsem.cls = fch0; fsem.type_kind = 3; };
+node.sem = fsem;
+};
+返回值 0;
+};
 返回值 0;
 };
 设 T_INT = 1;
@@ -4063,6 +4424,12 @@ resolve_node(node.then_block, func, cls);
 	返回值 0;
 };
 
+// 挡3（-Flash=3）：流敏感域推断
+// 域扩展：5 = 整数（装箱）——值一定是整数，但**以装箱对象到达**（内置返回/全局字面量）。
+// 表达式 type_kind=5 ⇒ gen_expr 不重复装箱；gen_int_value 走「atl_toint + 解盒」；
+// 存进 T_INT 局部时由 VARDECL/ASSIGN 的 use_raw 分支解盒成裸槽（codegen 两处放行 5）。
+// 返回域表只收「所有返回路径都装箱整数」的运行时函数（逐个用 _r75_rtcheck.py 核对
+// atl_rt.at：rt_make_int / atl_int 覆盖全部 ret 路径）——宁缺毋滥。
 设 g_dom3 = 0;
 声明 内建返回域(bid){
 如果(bid == B_MILLIS){ 返回值 5; };
@@ -4106,7 +4473,6 @@ resolve_node(node.then_block, func, cls);
 如果(e == 空){ 返回值 0; };
 创建 ASTNode:n;
 n = e;
-
 如果(n.type == AST_NEW){ 返回值 3; };
 如果(n.type == AST_LIST_LIT){ 返回值 3; };
 如果(n.type == AST_LITERAL){
@@ -4115,6 +4481,12 @@ n = e;
 返回值 3;
 };
 如果(n.type == AST_VAR){
+// GIM：**先**看全局整数白名单 —— 它不依赖 f（局部表），所以即使在
+// "还没进入某个函数上下文"的场所也成立。这一条是"全局变量能当裸整数用"的
+// 关键：有了它，`s = s + 全局累加` 里的 s 才能保持裸 int 槽（否则整段循环
+如果(n.sem != 空 && n.sem.kind == SN_GLOBAL && sem_is_int_global(n.sem.offset) == 1){
+返回值 1;
+};
 如果(f == 空){ 返回值 0; };
 创建 SemLocal:l;
 l = sem_find_local(f, n.sval);
@@ -4125,7 +4497,7 @@ l = sem_find_local(f, n.sval);
 		如果(l.type_kind == 0){ 返回值 0; };
 		返回值 3;
 };
-
+// 挡3：全局字面量流 —— 顶层 `设 g = <int 字面量>` 且从未被非 int 改写 ⇒ 域 5（装箱整数）
 如果(g_dom3 == 1 && n.sem != 空 && n.sem.kind == SN_GLOBAL){
 设 gk = 全局域取(n.sem.offset);
 如果(gk != 0){ 返回值 gk; };
@@ -4133,7 +4505,8 @@ l = sem_find_local(f, n.sval);
 返回值 0;
 };
 如果(n.type == AST_MEMBER){
-
+// 挡3：成员形态的装箱整数（x.长度 / x.个数 / 字符串方法属性）
+// C结构字段读：resolve 阶段已按字段类型标注域（4=浮点/5=装箱整数/3=对象）
 如果(n.sem != 空 && n.sem.kind == SN_MEM_FIELD && n.sem.cls != 空 &&
    n.sem.cls.is_cstruct == 1 && n.sem.type_kind != 0){
 返回值 n.sem.type_kind;
@@ -4156,7 +4529,8 @@ op == TOK_SHL || op == TOK_SHR){
 		设 lk = infer_expr_kind(n.lhs, f);
 		设 rk = infer_expr_kind(n.rhs, f);
 		如果(op == TOK_PLUS && (lk == 3 || rk == 3)){ 返回值 3; };
-
+			// 数字浮点字面量在 f32 表达式中按 f32 常量处理；
+			// 已标注的 f64 值仍优先把表达式提升到 f64。
 			如果(lk == 4 && n.lhs != 空 && n.lhs.type == AST_LITERAL && n.lhs.op == LIT_FLOAT && rk == T_F32){
 				返回值 T_F32;
 			};
@@ -4170,7 +4544,7 @@ op == TOK_SHL || op == TOK_SHR){
 				返回值 T_F32;
 			};
 		如果(lk == 3 || rk == 3){ 返回值 3; };
-
+// 挡3：int-ish（1=裸 int / 5=装箱 int）参与算术 ⇒ 结果是裸 int（操作数在取值点解盒）
 如果((lk == 1 || lk == 5) && (rk == 1 || rk == 5)){ 返回值 1; };
 返回值 0;
 };
@@ -4185,7 +4559,7 @@ op == TOK_SHL || op == TOK_SHR){
 如果(n.type == AST_UNARY){
 如果(n.op == TOK_MINUS){
 设 uk = infer_expr_kind(n.operand, f);
-如果(uk == 5){ 返回值 1; };
+如果(uk == 5){ 返回值 1; };   // 挡3：装箱 int 取负 → 裸 int
 返回值 uk;
 };
 如果(n.op == TOK_NOT){
@@ -4199,7 +4573,10 @@ op == TOK_SHL || op == TOK_SHR){
 		cs2 = n.sem;
 		如果(cs2.builtin_id == B_F32_ROUND || cs2.builtin_id == B_F32_FROM_BITS){ 返回值 T_F32; };
 		如果(cs2.builtin_id == B_F32_BITS){ 返回值 T_INT; };
-
+		// ③ 数值数组取值/长度返回整数盒（type_kind 5）：gen_int_cmp / gen_int_value 见到 5
+		// 就会在取值点解盒走裸比较，对象上下文仍然拿到合法的装箱 int。
+		如果(cs2.builtin_id == B_IARR_GET || cs2.builtin_id == B_IARR_LEN){ 返回值 5; };
+		// 挡3：内置（B_*）/ 字符串方法（SM_*）/ 模块调用（MC_*）的返回域表
 如果(g_dom3 == 1){
 设 d31 = 内建返回域(cs2.builtin_id);
 如果(d31 != 0){ 返回值 d31; };
@@ -4269,7 +4646,6 @@ ms2 = n.sem;
 };
 返回值 0;
 };
-
 如果(g_dom3 == 1){
 如果(n.type == AST_NEW || n.type == AST_LIST_LIT || n.type == AST_FUNC ||
    n.type == AST_ASYNC || n.type == AST_REF){
@@ -4366,7 +4742,10 @@ hi = hi + 1;
 };
 返回值 空;
 };
-
+// 挡3：全局字面量流（域表，数组下标 = sem_find_global 的 1-based 结果）
+// 顶层 `设 g = <int 字面量>` ⇒ g 的域 = 5（装箱整数）；随后扫全程序赋值：
+// 任一赋值 RHS 不是 int-ish（1/5）、或对 g 取引用（&g）⇒ 该全局降级为 0（未知）。
+// 只在 g_dom3=1 时构建（其余挡位保持原样，产物字节级不变）。
 设 g_全局域 = 空;
 声明 全局域取(off){
 如果(off <= 0 || g_全局域 == 空 || off > g_全局域.长度()){ 返回值 0; };
@@ -4383,7 +4762,7 @@ g_全局域.设置(off - 1, k);
 n = 节点;
 如果(n.type == AST_ASSIGN){
 如果(n.lhs != 空){
-
+// 优先用语义解析结果；顶层语句不一定走过 resolve_node ⇒ 再按名字兜底查全局表
 设 gidx0 = -1;
 如果(n.lhs.sem != 空 && n.lhs.sem.kind == SN_GLOBAL){ gidx0 = n.lhs.sem.offset; }
 又如果(n.lhs.type == AST_VAR && n.lhs.sval != 空){ gidx0 = sem_find_global(n.lhs.sval); };
@@ -4407,6 +4786,7 @@ n.operand.type == AST_VAR && n.operand.sval != 空){
 全局流降级(n.ret_value); 全局流降级(n.loop_init); 全局流降级(n.loop_cond);
 全局流降级(n.loop_count); 全局流降级(n.loop_step); 全局流降级(n.loop_body);
 全局流降级(n.catch_block); 全局流降级(n.finally_block); 全局流降级(n.rf_body);
+全局流降级(n.rf_path_expr);
 设 gi0 = 0;
 如果(n.children != 空){
 循环(gi0 < n.children.长度()){ 全局流降级(n.children.获取(gi0)); gi0 = gi0 + 1; };
@@ -4429,7 +4809,7 @@ gi0 = 0;
 g_全局域 = 创建 ArrayList;
 设 i = 0;
 循环(i < g_sem_globals.长度()){ g_全局域.添加(0); i = i + 1; };
-
+// 1) 字面量初始化：int → 5（全局槽运行期是装箱值）/ float → 4 / 其它字面量 → 3
 i = 0;
 循环(i < g_sem_global_decls.长度()){
 创建 ASTNode:d;
@@ -4453,7 +4833,7 @@ j = j + 1;
 };
 i = i + 1;
 };
-
+// 2) 全程序降级扫描（函数体 + 顶层语句）
 创建 ArrayList:all;
 all = dcs收集全部();
 i = 0;
@@ -4509,7 +4889,7 @@ init = n.var_inits.获取(i);
 如果(init != 空){ ik0 = infer_expr_kind(init, f); };
 如果(init == 空 || ik0 != 1){
 如果(init == 空){ l.type_kind = 0; }
-又如果(ik0 == 5){ l.type_kind = 1; }
+又如果(ik0 == 5){ l.type_kind = 1; }   // 挡3：装箱 int → 裸槽（存储点解盒）
 否则{ l.type_kind = ik0; };
 };
 如果(init != 空){ check_var_kind_stmt(init, f); };
@@ -4523,6 +4903,7 @@ i = i + 1;
 返回值 0;
 };
 如果(n.type == AST_READFILE){
+如果(n.rf_path_expr != 空){ check_var_kind_stmt(n.rf_path_expr, f); };
 创建 SemLocal:sl;
 sl = sem_find_local(f, "s");
 如果(sl != 空){ sl.type_kind = 3; };
@@ -4541,12 +4922,16 @@ rhs = n.rhs;
 创建 SemLocal:l;
 l = sem_find_local(f, lhs.sval);
 如果(l != 空){
-如果(ik1 == 5){ l.type_kind = 1; }
+如果(ik1 == 5){ l.type_kind = 1; }   // 挡3：装箱 int → 裸槽（存储点解盒）
 否则{ l.type_kind = ik1; };
 };
 };
 };
-
+// 实验: 暂时移除下面这条保守规则, 测量其代价
+// 原规则: LHS 是全局(非局部) 且 RHS 是裸局部变量 → 把该局部降级为「未知类型」。
+// 后果: 一次「全局 = 局部」(哪怕在热循环之外) 就让整个函数的该局部丧失裸 int 快速路径,
+// 依据: 赋值点的存储路径本身已会装箱(见「全局 = s + 0」生成的 call atl_int),
+// 故这条全函数降级疑似冗余。
 如果(lhs != 空){ check_var_kind_stmt(lhs, f); };
 如果(rhs != 空){ check_var_kind_stmt(rhs, f); };
 返回值 0;
@@ -4681,6 +5066,18 @@ i = i + 1;
 如果(n.then_block != 空){ check_var_kind_stmt(n.then_block, f); };
 返回值 0;
 };
+如果(n.type == AST_FRAME_SEG){
+如果(n.frame_args != 空){
+设 fci = 0;
+循环(fci < n.frame_args.长度()){
+check_var_kind_stmt(n.frame_args.获取(fci), f);
+fci = fci + 1;
+};
+};
+如果(n.frame_count != 空){ check_var_kind_stmt(n.frame_count, f); };
+如果(n.then_block != 空){ check_var_kind_stmt(n.then_block, f); };
+返回值 0;
+};
 如果(n.type == AST_DESTROY){
 如果(n.operand != 空){ check_var_kind_stmt(n.operand, f); };
 返回值 0;
@@ -4795,10 +5192,13 @@ i = i + 1;
 如果(n.type == AST_ASYNC){
 创建 ArrayList:async_ch2;
 async_ch2 = n.children;
+// 推断类型：p09n 里任务体内的 `s` 撞上外层方法的 `s`(int) ⇒ 读被标成裸 int，
+设 async_f = f;
+如果(n.async_func != 空){ async_f = n.async_func; };
 如果(async_ch2 != 空){
 设 i = 0;
 循环(i < async_ch2.长度()){
-mark_node_kind(async_ch2.获取(i), f);
+mark_node_kind(async_ch2.获取(i), async_f);
 i = i + 1;
 };
 };
@@ -4836,6 +5236,10 @@ mark_node_kind(n.args.获取(i), f);
 i = i + 1;
 };
 };
+// 块内调用点保留 resolve 期（sem_type_pass 之前）的旧 type_kind，导致裸 int 返回
+// 不装箱 → atl_toint(裸值) → 0xC0000005（95_AUI3_基础 的 获取.ID()）。
+// 遍历面必须与 resolve_node/模块_清节点类型 对齐。
+如果(n.block_arg != 空){ mark_node_kind(n.block_arg, f); };
 返回值 0;
 };
 如果(n.type == AST_METHODCALL){
@@ -4847,6 +5251,7 @@ mark_node_kind(n.args.获取(i), f);
 i = i + 1;
 };
 };
+如果(n.block_arg != 空){ mark_node_kind(n.block_arg, f); };
 返回值 0;
 };
 如果(n.type == AST_MODCALL){
@@ -4857,6 +5262,14 @@ mark_node_kind(n.args.获取(i), f);
 i = i + 1;
 };
 };
+如果(n.second_args != 空){
+设 i = 0;
+循环(i < n.second_args.长度()){
+mark_node_kind(n.second_args.获取(i), f);
+i = i + 1;
+};
+};
+如果(n.block_arg != 空){ mark_node_kind(n.block_arg, f); };
 返回值 0;
 };
 如果(n.type == AST_NEW){
@@ -4890,6 +5303,7 @@ i = i + 1;
 返回值 0;
 };
 如果(n.type == AST_READFILE){
+如果(n.rf_path_expr != 空){ mark_node_kind(n.rf_path_expr, f); };
 如果(n.rf_body != 空){ mark_node_kind(n.rf_body, f); };
 返回值 0;
 };
@@ -4907,6 +5321,18 @@ i = i + 1;
 返回值 0;
 };
 如果(n.type == AST_GAMES){
+如果(n.then_block != 空){ mark_node_kind(n.then_block, f); };
+返回值 0;
+};
+如果(n.type == AST_FRAME_SEG){
+如果(n.frame_args != 空){
+设 fmi = 0;
+循环(fmi < n.frame_args.长度()){
+mark_node_kind(n.frame_args.获取(fmi), f);
+fmi = fmi + 1;
+};
+};
+如果(n.frame_count != 空){ mark_node_kind(n.frame_count, f); };
 如果(n.then_block != 空){ mark_node_kind(n.then_block, f); };
 返回值 0;
 };
@@ -5100,7 +5526,7 @@ n = node;
 如果(n.ret_value != 空 && n.ret_value.sem != 空){
 创建 SemNode:sn;
 sn = n.ret_value.sem;
-如果(sn.type_kind == 1 || sn.type_kind == 5){ 返回值 1; };
+如果(sn.type_kind == 1 || sn.type_kind == 5){ 返回值 1; };   // 挡3：装箱 int 也算 int 返回域
 如果(sn.type_kind != 0){ 返回值 3; };
 返回值 0;
 };
@@ -5134,7 +5560,10 @@ i = i + 1;
 };
 返回值 0;
 };
-
+// 缺陷 A：返回类推断 —— `设 x = f()` 的调用点静态类恢复
+// 扫描函数体全部 `返回值 e`；e 唯一可判为某类实例（局部/全局变量、直接 `创建 X`、
+// 已知调用）且全函数一致时记入 SemFunc.ret_type_cls；不能判定/冲突 → 空（不冒险）。
+// 已知限制：被调函数先于调用方被分析才生效（先声明后使用；前向引用维持旧行为）。
 设 g_retcls_val = 空;
 声明 sem_ret_expr_cls(e, f){
 如果(e == 空){ 返回值 空; };
@@ -5159,7 +5588,7 @@ sn = n.sem;
 返回值 空;
 };
 声明 sem_scan_ret(node, f){
-
+// 0=无值返回 1=可判类且一致 2=有值返回但不可判类/冲突
 如果(node == 空){ 返回值 0; };
 创建 ASTNode:n;
 n = node;
@@ -5217,6 +5646,74 @@ g_retcls_val = 空;
 如果(st0 != 1){ 返回值 空; };
 返回值 g_retcls_val;
 };
+// 顶层函数 / hook / 类方法 / 任务体的 locals.type_kind 与 ret_type_kind。
+声明 sem_kind_fp(){
+设 h = 0;
+设 i = 0;
+循环(i < g_sem_funcs.长度()){
+设 m0 = g_sem_funcs.获取(i);
+如果(m0 != 空 && m0.sem_func != 空){
+h = (h * 31 + m0.sem_func.ret_type_kind) & 4294967295;
+设 j = 0;
+循环(j < m0.sem_func.locals.长度()){
+设 l0 = m0.sem_func.locals.获取(j);
+如果(l0 != 空){ h = (h * 31 + l0.type_kind) & 4294967295; };
+j = j + 1;
+};
+};
+i = i + 1;
+};
+i = 0;
+循环(i < g_sem_hooks.长度()){
+设 m1 = g_sem_hooks.获取(i);
+如果(m1 != 空 && m1.sem_func != 空){
+h = (h * 31 + m1.sem_func.ret_type_kind) & 4294967295;
+设 j1 = 0;
+循环(j1 < m1.sem_func.locals.长度()){
+设 l1 = m1.sem_func.locals.获取(j1);
+如果(l1 != 空){ h = (h * 31 + l1.type_kind) & 4294967295; };
+j1 = j1 + 1;
+};
+};
+i = i + 1;
+};
+i = 0;
+循环(i < g_sem_classes.长度()){
+设 c0 = g_sem_classes.获取(i);
+如果(c0 != 空 && c0.methods != 空){
+设 mi = 0;
+循环(mi < c0.methods.长度()){
+设 mm0 = c0.methods.获取(mi);
+如果(mm0 != 空 && mm0.sem_func != 空){
+h = (h * 31 + mm0.sem_func.ret_type_kind) & 4294967295;
+设 mj = 0;
+循环(mj < mm0.sem_func.locals.长度()){
+设 lm = mm0.sem_func.locals.获取(mj);
+如果(lm != 空){ h = (h * 31 + lm.type_kind) & 4294967295; };
+mj = mj + 1;
+};
+};
+mi = mi + 1;
+};
+};
+i = i + 1;
+};
+i = 0;
+循环(i < g_sem_tasks.长度()){
+设 tn0 = g_sem_tasks.获取(i);
+如果(tn0 != 空 && tn0.async_func != 空){
+h = (h * 31 + tn0.async_func.ret_type_kind) & 4294967295;
+设 tj = 0;
+循环(tj < tn0.async_func.locals.长度()){
+设 lt = tn0.async_func.locals.获取(tj);
+如果(lt != 空){ h = (h * 31 + lt.type_kind) & 4294967295; };
+tj = tj + 1;
+};
+};
+i = i + 1;
+};
+返回值 h;
+};
 声明 sem_type_pass_funcs(kind){
 设 ci = 0;
 循环(ci < g_sem_classes.长度()){
@@ -5231,9 +5728,15 @@ mm = cc.methods.获取(mj);
 ff = mm.sem_func;
 如果(kind == 1){ check_var_kind_stmt(mm.func.then_block, ff); };
 如果(kind == 2){ mark_node_kind(mm.func.then_block, ff); };
-
+// 2.4/3.2（round 18）：**类方法不做形参整数推断**。
+// 方法可被 `atl_method_call` 动态分派，而动态调用点解析不到 callee（target_sf 空）⇒ 一律装箱；
+// 若方法体按"体内用法"把形参标成 int，体走裸整数、调用点给盒 ⇒ 静默算错（见 1.4/）。
+// 关掉推断后**两侧同时**回到盒表示（静态调用点按 type_kind 决定传法）⇒ 回到 9.6b J9 的单一判据。
+// ⚠ 代价：编译器自身 4570 处静态方法调用由裸传变盒传 ⇒ 必须做性能 A/B（t83 / _t331_perf_ab.py）。
+// 原：如果(kind == 4){ infer_param_types_stmt(mm.func.then_block, ff); };   —— 该遍历的作用**只有**形参整数标记，故关闭。
 如果(kind == 3){
-
+// 类方法一律返回装箱对象: 调用点(gen_call/gen_call_seq)按对象消费返回值,
+// 若按裸整数返回, 调用方会把它当指针解引用 → 0xC0000005
 ff.ret_type_kind = 0;
 };
 };
@@ -5262,11 +5765,11 @@ ff2 = fm.sem_func;
 						ff2.ret_type_kind = rtk2;
 					}否则{
 						ff2.ret_type_kind = 0;
-						如果(count_returns(fm.func.then_block) > 0){
-							设 ak2 = all_returns_kind(fm.func.then_block);
-							如果(ak2 == 1){ ff2.ret_type_kind = 1; };
-							如果(ak2 == 3){ ff2.ret_type_kind = 3; };
-						};
+						// 去掉多余的 `count_returns(...) > 0` 前置走查。
+						// "没有返回值"时 all_returns_kind 返回 0 ⇒ 下面两句都不命中 ⇒ ret_type_kind 仍为 0，
+						设 ak2 = all_returns_kind(fm.func.then_block);
+						如果(ak2 == 1){ ff2.ret_type_kind = 1; };
+						如果(ak2 == 3){ ff2.ret_type_kind = 3; };
 					};
 				};
 		};
@@ -5285,14 +5788,57 @@ ff3 = hm.sem_func;
 如果(kind == 4){ infer_param_types_stmt(hm.func.then_block, ff3); };
 如果(kind == 3){
 ff3.ret_type_kind = 0;
-如果(count_returns(hm.func.then_block) > 0){
+// 同上 —— 去掉 count_returns 前置走查（等价，少走一遍函数体）
 设 ak3 = all_returns_kind(hm.func.then_block);
 如果(ak3 == 1){ ff3.ret_type_kind = 1; };
 如果(ak3 == 3){ ff3.ret_type_kind = 3; };
 };
 };
-};
 hi = hi + 1;
+};
+// 任务 2937 ms，单任务 156 ms，且并发比串行还慢）。按 vf 跑一遍
+// check_var_kind_stmt / mark_node_kind，与普通函数走同一套判据。
+设 tsk = 0;
+循环(tsk < g_sem_tasks.长度()){
+创建 ASTNode:tn;
+tn = g_sem_tasks.获取(tsk);
+如果(tn.async_func != 空 && tn.children != 空){
+设 tci = 0;
+循环(tci < tn.children.长度()){
+如果(kind == 1){ check_var_kind_stmt(tn.children.获取(tci), tn.async_func); };
+如果(kind == 2){ mark_node_kind(tn.children.获取(tci), tn.async_func); };
+tci = tci + 1;
+};
+};
+tsk = tsk + 1;
+};
+返回值 0;
+};
+// 独立成函数的原因：顶层语句要等 resolve 完才有 locals，而 sem_type_pass
+// 跑在 resolve 之前。
+声明 sem_type_pass_top(topf){
+如果(topf == 空){ 返回值 0; };
+设 li = 0;
+循环(li < topf.locals.长度()){
+创建 SemLocal:ll;
+ll = topf.locals.获取(li);
+如果(li >= topf.nparams){ ll.type_kind = 1; };
+li = li + 1;
+};
+设 round = 0;
+设 ti = 0;
+循环(round < 3){
+ti = 0;
+循环(ti < g_sem_top_exprs.长度()){
+check_var_kind_stmt(g_sem_top_exprs.获取(ti), topf);
+ti = ti + 1;
+};
+round = round + 1;
+};
+ti = 0;
+循环(ti < g_sem_top_exprs.长度()){
+mark_node_kind(g_sem_top_exprs.获取(ti), topf);
+ti = ti + 1;
 };
 返回值 0;
 };
@@ -5358,32 +5904,69 @@ ll.type_kind = 1;
 li = li + 1;
 };
 };
-hi = hi + 1;
-};
+	hi = hi + 1;
+	};
+	// AT-06 补完（）：任务体的 SemFunc 也要吃到"非形参局部默认按 int"这一趟。
+	// 上面三段只覆盖 类方法 / 顶层函数 / hook，**漏了 g_sem_tasks** ⇒ 任务体每个局部
+	// 都停在 type_kind=0（装箱）⇒ 循环体每轮 `s = s + 1` 都走 atl_int/atl_add 分配。
+	设 tsi = 0;
+	循环(tsi < g_sem_tasks.长度()){
+	设 tt = g_sem_tasks.获取(tsi);
+	如果(tt != 空 && tt.async_func != 空){
+	设 tli = 0;
+	循环(tli < tt.async_func.locals.长度()){
+	设 tll = tt.async_func.locals.获取(tli);
+	如果(tli >= tt.async_func.nparams){ tll.type_kind = 1; };
+	tli = tli + 1;
+	};
+	};
+	tsi = tsi + 1;
+	};
+// 192 个函数的合成输入：typepass 段分配 255,744 → 133,824（**−48%**），
+// 整个 sem 段 356,591 → 234,671（−34%）
+// 判据用的是**状态指纹**（所有 locals.type_kind + ret_type_kind 的滚动哈希）：
+// ⚠ 指纹只覆盖 locals/ret 的 type_kind；节点上的 kind 由 mark_node_kind 从 locals 纯函数式
+// 算出，所以 locals 稳定后补一次 kind2 即可（末尾那行保留）。
 设 round = 0;
 循环(round < 5){
+设 fp0 = sem_kind_fp();
 sem_type_pass_funcs(1);
+如果(sem_kind_fp() == fp0){ 跳出; };
 round = round + 1;
 };
 设 iter = 0;
 循环(iter < 4){
+设 fp1 = sem_kind_fp();
 sem_type_pass_funcs(2);
 sem_type_pass_funcs(4);
 sem_type_pass_funcs(3);
+如果(sem_kind_fp() == fp1){ 跳出; };
 iter = iter + 1;
 };
 sem_type_pass_funcs(2);
 返回值 0;
 };
 
+// DCS 域闭合分析（round 69；C 侧 Pass 3.7 的 AT 对应）
+// 域：type_kind 1=INT / 4=FLOAT / 3=装箱(已知非 int) / 0=未定。
+// v1 只对**顶层函数**(kind=1)开放：AT 侧类方法可能被 atl_method_call 动态分派，
+// 动态调用点解析不到 callee ⇒ 快入口 ABI 不成立（保守排除，等动态校验拆箱再放开）。
+// 规则与 C 侧一致：参数域余归纳乐观 INT；结果被使用的调用要求 callee 闭合且
+// dom_ret=1；丢弃结果的调用放行；全局/字段/引用/容器/字符串/浮点/异步/异常/汇编 → 不闭合。
+// 候选初始全部 dom_closed=1，迭代只降不升到不动点。
 设 g_dcs_line = 0;
 设 g_dcs_otc_count = 0;
-设 g_dcs_fastotc = 0;
-设 g_dcs_off = 0;
-设 g_flash = 0;
-设 g_kill_special = 0;
-设 g_flash_given = 0;
+设 g_dcs_fastotc = 0;   // RAI 开关（c 接旗标；当前默认关）
+设 g_dcs_off = 0;       // -nofastfn / -Flash=R：关闭 DCS 特化发射
+设 g_flash = 0;         // 挡位：-1=R（只测量）/ 0 默认 / 1 DCS / 2 +RAI / 3 +流敏感（预留）
+设 g_kill_special = 0;  // -nofastfn 硬开关（）：任何项目/源内层级都不可覆盖
+设 g_flash_given = 0;   // 是否显式给过挡位/逃生舱旗标（无 → 用默认挡位；翻转）
 
+// 挡位三级作用域（源内 > 项目 > 全局）
+// 全局：-nofastfn / -fastotc / -Flash=R|0|1|2|3（atlv1.at 旗标解析）
+// 项目：源内（含 引用.文件() 内联的）顶层 `设 编译挡位 = 0|1|2|3|"R";` —— 覆盖全局
+// 源内：函数/方法声明前的 `!推断:关` / `!推断:开` —— 最内层
+// （关 = 本函数彻底不特化并级联；开 = 挡位=R 时本函数仍参与特化）
 声明 挡位应用(v, 来源){
 设 fv = v;
 设 改变 = 0;
@@ -5392,7 +5975,7 @@ sem_type_pass_funcs(2);
 g_flash = -1; g_dcs_off = 1; g_dcs_fastotc = 0;
 }又如果(fv == "0"){
 如果(g_flash != 0){ 改变 = 1; };
-g_flash = 0; g_dcs_off = 1; g_dcs_fastotc = 0;
+g_flash = 0; g_dcs_off = 1; g_dcs_fastotc = 0;   // 挡0 = 纯动态
 }又如果(fv == "1"){
 如果(g_flash != 1){ 改变 = 1; };
 g_flash = 1; g_dcs_off = 0; g_dcs_fastotc = 0;
@@ -5406,7 +5989,7 @@ g_flash = 3; g_dcs_off = 0; g_dcs_fastotc = 1;
 报错("[语义错误] 无效项目挡位 " + 来源 + "（只认 R/0/1/2/3）");
 返回值 0;
 };
-如果(g_flash == 3){ g_dom3 = 1; }否则{ g_dom3 = 0; };
+如果(g_flash == 3){ g_dom3 = 1; }否则{ g_dom3 = 0; };   // 挡3 只在挡位=3 时开
 如果(改变 == 1){
 错误打印("[挡位] " + 来源 + " → 覆盖全局旗标");
 };
@@ -5451,42 +6034,55 @@ i = i + 1;
 返回值 -1;
 };
 
-声明 dcs按id找方法(id){
+// 改成一次建 **id→SemMethod 稠密表**（id 由 `g_next_id` 从 1 逐个分配），之后 O(1)、零分配。
+// `g_next_id` 在 collect_locals/resolve_node 里还会增长，所以用"代数"判失效：
+// 代数变了才重建；实际调用点（dcs 分析/标记、类型推断、codegen）都在增长结束之后。
+设 g_sem_idtab = 空;
+设 g_sem_idtab_gen = -1;
+声明 semid表填(list, n){
+设 i = 0;
+循环(i < list.长度()){
+设 m = list.获取(i);
+如果(m != 空 && m.id != 空){
+如果(m.id >= 0 && m.id < n){ g_sem_idtab.设置(m.id, m); };
+};
+i = i + 1;
+};
+返回值 0;
+};
+声明 sem建id表(){
+设 maxid = g_next_id;
+如果(maxid < 0){ maxid = 0; };
+g_sem_idtab = 创建 ArrayList;
+设 k = 0;
+循环(k <= maxid){ g_sem_idtab.添加(空); k = k + 1; };
+设 n = g_sem_idtab.长度();
 设 i = 0;
 循环(i < g_sem_classes.长度()){
-创建 SemClass:c;
-c = g_sem_classes.获取(i);
+设 c = g_sem_classes.获取(i);
+如果(c != 空 && c.methods != 空){
 设 j = 0;
 循环(j < c.methods.长度()){
-创建 SemMethod:m;
-m = c.methods.获取(j);
-如果(m.id == id){ 返回值 m; };
+设 m = c.methods.获取(j);
+如果(m != 空 && m.id != 空){
+如果(m.id >= 0 && m.id < n){ g_sem_idtab.设置(m.id, m); };
+};
 j = j + 1;
 };
+};
 i = i + 1;
 };
-i = 0;
-循环(i < g_sem_funcs.长度()){
-创建 SemMethod:m2;
-m2 = g_sem_funcs.获取(i);
-如果(m2.id == id){ 返回值 m2; };
-i = i + 1;
+semid表填(g_sem_funcs, n);
+semid表填(g_sem_hooks, n);
+semid表填(g_sem_lambdas, n);
+g_sem_idtab_gen = g_next_id;
+返回值 0;
 };
-i = 0;
-循环(i < g_sem_hooks.长度()){
-创建 SemMethod:m3;
-m3 = g_sem_hooks.获取(i);
-如果(m3.id == id){ 返回值 m3; };
-i = i + 1;
-};
-i = 0;
-循环(i < g_sem_lambdas.长度()){
-创建 SemMethod:m4;
-m4 = g_sem_lambdas.获取(i);
-如果(m4.id == id){ 返回值 m4; };
-i = i + 1;
-};
-返回值 空;
+声明 dcs按id找方法(id){
+如果(g_sem_idtab_gen != g_next_id){ sem建id表(); };
+如果(id == 空){ 返回值 空; };
+如果(id < 0 || id >= g_sem_idtab.长度()){ 返回值 空; };
+返回值 g_sem_idtab.获取(id);
 };
 
 声明 dcs收集全部(){
@@ -5519,7 +6115,294 @@ i = i + 1;
 };
 返回值 all;
 };
+// 全局整数镜像（GIM）—— 治"全局变量比局部慢 19–75 倍"
+// 每次写是 `call atl_int`（池分配）+ `lea + store[0]`。同一个循环，变量从局部
+// 挪到全局，2.2 ns/迭代 → 74 ns/迭代。
+// 做法：对**能证明全程只装整数**的全局，额外维护一个裸 int64 镜像槽
+// `__atl_global_NR`；整数上下文的读写走镜像（一条 mov），
+// 普通（对象）上下文仍走盒槽。**每次写入两槽同写** ⇒ 任何观察者看到的都一致。
+// 判定（保守、可静态证明）：
+// 顶层 `设 g = <整数字面量>`，且不是 extern（跨模块导入的槽不归本模块管）；
+// 全程序（含方法、函数字面量、异步块、顶层语句）里对 g 的每一次赋值，
+// RHS 都能证明是整数表达式（整数字面量 / 整数二元或一元运算 /
+// 已入选的整数全局 / 静态类型为整数的局部）；
+// 任何 `&g`（取引用）⇒ 立刻除名（裸镜像无法被引用语义观察到）。
+// 不动点：`g = h` 且 h 后来被除名时，g 也必须除名 ⇒ 反复扫到不再变化（上限 5 轮）。
+设 g_sem_int_globals = [];     // 下标 = 全局槽号（1 基）
+设 g_sem_int_cand = [];        // 工作集
+设 g_sem_int_drop = 0;
+声明 sem_is_int_global(off){
+如果(off <= 0 || g_sem_int_globals == 空 || off > g_sem_int_globals.长度()){ 返回值 0; };
+返回值 g_sem_int_globals.获取(off - 1);
+};
+声明 sem_global_raw_label(off){
+// 与盒槽同名 + 后缀 R：__atl_global_3 → __atl_global_3R
+返回值 sem_global_label(off) + "R";
+};
+声明 sem_expr_is_int(e, depth){
+如果(e == 空 || depth > 32){ 返回值 0; };
+创建 ASTNode:n;
+n = e;
+如果(n.type == AST_LITERAL){
+如果(n.op == LIT_INT){ 返回值 1; };
+返回值 0;
+};
+如果(n.type == AST_UNARY){
+如果(n.op == TOK_MINUS || n.op == TOK_PLUS){ 返回值 sem_expr_is_int(n.operand, depth + 1); };
+返回值 0;
+};
+如果(n.type == AST_BINARY){
+设 op = n.op;
+设 是整型运算 = 0;
+如果(op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR || op == TOK_SLASH ||
+   op == TOK_PERCENT || op == TOK_AMP || op == TOK_BOR || op == TOK_BXOR ||
+   op == TOK_SHL || op == TOK_SHR){ 是整型运算 = 1; };
+如果(是整型运算 == 0){ 返回值 0; };
+// `+` 也可以是字符串拼接 ⇒ 两侧都必须可证整数
+如果(sem_expr_is_int(n.lhs, depth + 1) == 0){ 返回值 0; };
+返回值 sem_expr_is_int(n.rhs, depth + 1);
+};
+如果(n.type == AST_VAR){
+创建 SemNode:s;
+s = n.sem;
+如果(s == 空){ 返回值 0; };
+如果(s.kind == SN_GLOBAL){
+如果(s.offset > 0 && s.offset <= g_sem_int_cand.长度()){
+返回值 g_sem_int_cand.获取(s.offset - 1);
+};
+返回值 0;
+};
+如果(s.kind == SN_LOCAL){
+如果(s.type_kind == T_INT){ 返回值 1; };
+返回值 0;
+};
+返回值 0;
+};
+返回值 0;
+};
+// "已知 g 是整数"前提下的可证整数（LGPR：循环内全局寄存器提升用）
+// `循环(...){ g = g + i; }` 里 g 可能不在 GIM 白名单（GIM 要求全程序可证），
+// 但循环内 g 的值完全由本循环写出来 ⇒ 只要每个 RHS 在本前提下可证就安全。
+// 其它全局仍返回 0（无法证明它装的是整数箱）。
+// ⚠ 三值：0 = 不可证；1 = 可证**且表达式里有独立见证**；2 = 只能靠"g 是整数"这个假设。
+// 必须区分的理由：`s = s + "a"` 里 s 是字符串全局，但"g 自己是整数"这条假设会让
+// 整个 RHS 看起来"可证整数" ⇒ 把字符串全局当整数提升 ⇒ 字符串被当 double 落盘
+声明 sem_expr_int_via(e, g_off, depth){
+如果(e == 空 || depth > 32){ 返回值 0; };
+创建 ASTNode:n;
+n = e;
+如果(n.type == AST_LITERAL){
+如果(n.op == LIT_INT){ 返回值 1; };
+返回值 0;
+};
+如果(n.type == AST_UNARY){
+如果(n.op == TOK_MINUS || n.op == TOK_PLUS){ 返回值 sem_expr_int_via(n.operand, g_off, depth + 1); };
+返回值 0;
+};
+如果(n.type == AST_BINARY){
+设 op = n.op;
+设 是整型运算 = 0;
+如果(op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR || op == TOK_SLASH ||
+   op == TOK_PERCENT || op == TOK_AMP || op == TOK_BOR || op == TOK_BXOR ||
+   op == TOK_SHL || op == TOK_SHR){ 是整型运算 = 1; };
+如果(是整型运算 == 0){ 返回值 0; };
+设 a = sem_expr_int_via(n.lhs, g_off, depth + 1);
+设 b = sem_expr_int_via(n.rhs, g_off, depth + 1);
+如果(a == 0 || b == 0){ 返回值 0; };
+如果(a == 1 || b == 1){ 返回值 1; };
+返回值 2;
+};
+如果(n.type == AST_VAR){
+创建 SemNode:s;
+s = n.sem;
+如果(s == 空){ 返回值 0; };
+如果(s.kind == SN_GLOBAL){
+如果(s.offset == g_off){ 返回值 2; };
+如果(s.offset > 0 && s.offset <= g_sem_int_cand.长度()){
+如果(g_sem_int_cand.获取(s.offset - 1) == 1){ 返回值 1; };
+返回值 0;
+};
+返回值 0;
+};
+如果(s.kind == SN_LOCAL){
+如果(s.type_kind == T_INT){ 返回值 1; };
+返回值 0;
+};
+返回值 0;
+};
+返回值 0;
+};
+声明 sem_expr_is_int_given(e, g_off, depth){
+如果(sem_expr_int_via(e, g_off, depth) == 1){ 返回值 1; };
+返回值 0;
+};
+// 同上的**严格**浮点版：整数字面量不算浮点来源（`g = 5` 绝不能把 g 变成浮点箱），
+// 必须有真正的浮点来源（浮点字面量 / 浮点局部 / 指名全局它自己 / 浮点参与的算术 /
+// 浮点返回的调用）。这样"提升后 g 是浮点箱"与"不提升时 g 也是浮点箱"完全一致。
+声明 sem_expr_float_via(e, g_off, depth){
+如果(e == 空 || depth > 32){ 返回值 0; };
+创建 ASTNode:n;
+n = e;
+如果(n.type == AST_LITERAL){
+如果(n.op == LIT_FLOAT){ 返回值 1; };
+返回值 0;
+};
+如果(n.type == AST_UNARY){
+如果(n.op == TOK_MINUS || n.op == TOK_PLUS){ 返回值 sem_expr_float_via(n.operand, g_off, depth + 1); };
+返回值 0;
+};
+如果(n.type == AST_BINARY){
+设 op = n.op;
+如果(op != TOK_PLUS && op != TOK_MINUS && op != TOK_STAR && op != TOK_SLASH){ 返回值 0; };
+设 a = sem_expr_float_via(n.lhs, g_off, depth + 1);
+设 b = sem_expr_float_via(n.rhs, g_off, depth + 1);
+如果(a == 1 || b == 1){
+如果(a == 0 && b == 2){ 返回值 0; };
+如果(b == 0 && a == 2){ 返回值 0; };
+返回值 1;
+};
+如果(a == 2 && b == 2){ 返回值 2; };
+返回值 0;
+};
+如果(n.type == AST_VAR){
+创建 SemNode:s;
+s = n.sem;
+如果(s == 空){ 返回值 0; };
+如果(s.kind == SN_GLOBAL){
+如果(s.offset == g_off){ 返回值 2; };
+返回值 0;
+};
+如果(s.kind == SN_LOCAL){
+如果(s.type_kind == T_FLOAT || s.type_kind == T_F32){ 返回值 1; };
+返回值 0;
+};
+返回值 0;
+};
+如果(n.type == AST_CALL || n.type == AST_METHODCALL || n.type == AST_HOOKCALL || n.type == AST_MODCALL){
+创建 SemNode:csf;
+	csf = n.sem;
+如果(csf == 空){ 返回值 0; };
+如果(csf.type_kind == T_FLOAT || csf.type_kind == T_F32){ 返回值 1; };
+返回值 0;
+};
+返回值 0;
+};
+声明 sem_expr_is_float_given(e, g_off, depth){
+如果(sem_expr_float_via(e, g_off, depth) == 1){ 返回值 1; };
+返回值 0;
+};
+声明 sem_int_downgrade(gi){
+如果(gi <= 0 || gi > g_sem_int_cand.长度()){ 返回值 0; };
+如果(g_sem_int_cand.获取(gi - 1) == 1){
+g_sem_int_cand.设置(gi - 1, 0);
+g_sem_int_drop = g_sem_int_drop + 1;
+};
+返回值 0;
+};
+声明 sem_int_scan(节点){
+如果(节点 == 空){ 返回值 0; };
+创建 ASTNode:n;
+n = 节点;
+如果(n.type == AST_ASSIGN && n.lhs != 空){
+设 gi = 0;
+如果(n.lhs.sem != 空 && n.lhs.sem.kind == SN_GLOBAL){ gi = n.lhs.sem.offset; }
+又如果(n.lhs.type == AST_VAR && n.lhs.sval != 空){ gi = sem_find_global(n.lhs.sval); };
+如果(gi > 0){
+// 复合赋值（+= 等）不参与证明：可能是字符串累加，宁缺毋滥
+// ⚠ 普通赋值在 AST 上 op = TOK_ASSIGN(55)，不是 0 —— 这里必须按 token 比较
+如果(n.op != TOK_ASSIGN){ sem_int_downgrade(gi); }
+又如果(sem_expr_is_int(n.rhs, 0) == 0){ sem_int_downgrade(gi); };
+};
+};
+如果(n.type == AST_UNARY && n.op == TOK_AMP && n.operand != 空 && n.operand.type == AST_VAR){
+设 gi2 = sem_find_global(n.operand.sval);
+如果(gi2 > 0){ sem_int_downgrade(gi2); };
+};
+// ⚠ 取址在 AST 上**不是** AST_UNARY：parser 的 parse_unary 见到 `&` 直接造 AST_REF。
 
+// 所以任何 AST_REF 落在全局上都必须除名。
+如果(n.type == AST_REF && n.operand != 空 && n.operand.type == AST_VAR){
+设 gi3 = sem_find_global(n.operand.sval);
+如果(gi3 > 0){ sem_int_downgrade(gi3); };
+};
+sem_int_scan(n.lhs); sem_int_scan(n.rhs); sem_int_scan(n.operand);
+sem_int_scan(n.obj); sem_int_scan(n.index); sem_int_scan(n.callee);
+sem_int_scan(n.cond); sem_int_scan(n.then_block); sem_int_scan(n.else_block);
+sem_int_scan(n.ret_value); sem_int_scan(n.loop_init); sem_int_scan(n.loop_cond);
+sem_int_scan(n.loop_count); sem_int_scan(n.loop_step); sem_int_scan(n.loop_body);
+sem_int_scan(n.catch_block); sem_int_scan(n.finally_block); sem_int_scan(n.rf_body);
+sem_int_scan(n.rf_path_expr);
+设 ci = 0;
+如果(n.children != 空){
+循环(ci < n.children.长度()){ sem_int_scan(n.children.获取(ci)); ci = ci + 1; };
+};
+ci = 0;
+如果(n.args != 空){
+循环(ci < n.args.长度()){ sem_int_scan(n.args.获取(ci)); ci = ci + 1; };
+};
+ci = 0;
+如果(n.var_inits != 空){
+循环(ci < n.var_inits.长度()){ sem_int_scan(n.var_inits.获取(ci)); ci = ci + 1; };
+};
+ci = 0;
+如果(n.second_args != 空){
+循环(ci < n.second_args.长度()){ sem_int_scan(n.second_args.获取(ci)); ci = ci + 1; };
+};
+返回值 0;
+};
+声明 sem_build_int_globals(){
+g_sem_int_cand = [];
+设 i = 0;
+循环(i < g_sem_globals.长度()){ g_sem_int_cand.添加(0); i = i + 1; };
+// 1) 顶层 `设 g = <int 字面量>`（extern 槽不参与：它的写入不在本模块）
+设 d = 0;
+循环(d < g_sem_global_decls.长度()){
+创建 ASTNode:dv;
+dv = g_sem_global_decls.获取(d);
+如果(dv != 空 && dv.var_names != 空 && dv.var_inits != 空){
+设 j = 0;
+循环(j < dv.var_names.长度()){
+如果(j < dv.var_inits.长度()){
+设 nm = dv.var_names.获取(j);
+创建 ASTNode:ini;
+ini = dv.var_inits.获取(j);
+设 gi = sem_find_global(nm);
+如果(gi > 0 && ini != 空 && ini.type == AST_LITERAL && ini.op == LIT_INT &&
+   sem_global_is_extern(gi) == 0){
+g_sem_int_cand.设置(gi - 1, 1);
+};
+};
+j = j + 1;
+};
+};
+d = d + 1;
+};
+// 2) 全程序赋值扫描 + 不动点（上限 5 轮，正常 1–2 轮就停）
+设 轮 = 0;
+循环(轮 < 5){
+g_sem_int_drop = 0;
+创建 ArrayList:全部;
+全部 = dcs收集全部();
+设 ai = 0;
+循环(ai < 全部.长度()){
+创建 SemMethod:m;
+m = 全部.获取(ai);
+如果(m.func != 空){ sem_int_scan(m.func.then_block); };
+ai = ai + 1;
+};
+设 ti = 0;
+循环(ti < g_sem_top_exprs.长度()){
+sem_int_scan(g_sem_top_exprs.获取(ti));
+ti = ti + 1;
+};
+如果(g_sem_int_drop == 0){ 跳出; };
+轮 = 轮 + 1;
+};
+g_sem_int_globals = g_sem_int_cand;
+返回值 0;
+};
+
+// 表达式在"值被使用"位置是否可证 INT/BOOL（返回 "" = 可证；否则原因）
 声明 dcs表达式可证(e, f){
 如果(e == 空){ 返回值 ""; };
 创建 ASTNode:n;
@@ -5536,7 +6419,7 @@ sn = n.sem;
 如果(sn.kind != SN_LOCAL){ 返回值 "全局/成员/内建变量读写"; };
 设 idx = dcs本地下标(f, n.sval);
 如果(idx < 0){ 返回值 "局部变量未找到"; };
-如果(idx < f.nparams){ 返回值 ""; };
+如果(idx < f.nparams){ 返回值 ""; };   // 参数域乐观（余归纳核心）
 创建 SemLocal:l;
 l = f.locals.获取(idx);
 如果(l.type_kind != 1){ 返回值 "局部变量域不是 INT"; };
@@ -5568,7 +6451,8 @@ ms = n.sem;
 创建 SemNode:cs;
 cs = n.sem;
 如果(cs == 空){ 返回值 "调用无语义信息"; };
-
+// 挡3（-Flash=3）：内置/成员/模块调用若在返回域表里（整数）⇒ 整调用可证，
+// 且**不检查实参域**（实参可以是字符串/任意——如 码点("A")）。
 如果(g_dom3 == 1){
 设 dk3 = 0;
 如果(cs.kind == SN_BUILTIN || cs.kind == SN_MEM_BUILTIN){ dk3 = 内建返回域(cs.builtin_id); };
@@ -5597,7 +6481,7 @@ callee = dcs按id找方法(cs.target_id);
 };
 返回值 "内建/派发/lambda 调用结果被使用";
 };
-
+// 挡3：方法/模块/成员形态的整数返回（如 `列表.个数` / `字符串.长度` / 模块表命中）
 如果(n.type == AST_METHODCALL || n.type == AST_MODCALL || n.type == AST_HOOKCALL){
 如果(g_dom3 == 1 && n.sem != 空){
 设 dk4 = 0;
@@ -5610,6 +6494,53 @@ callee = dcs按id找方法(cs.target_id);
 };
 };
 返回值 "非 v1 INT 域表达式";
+};
+
+// 实参可证：**实参位置**的表达式在快入口(raw)函数体里是否可安全编译。
+// 变量读取、下标、方法调用结果…）——它们在 raw 体里只是被装箱传递，不会
+// 走整数解盒。但只要对非 INT 值做算术/比较，raw 体就会把它当裸整数解盒：
+// 里被编成 `call atl_toint(字符串盒) / mov rax,[rax+8]`，最后只打印出
+// `n + i` 的裸和（p09f 打出裸 200）。
+// 之所以需要这一层：dcs语句可证 的 EXPRSTMT 分支原本对"结果是丢弃的调用"
+// 直接放行（不查实参），于是含字符串拼接的函数也能拿到 dom_closed=1 ⇒ 发快入口。
+声明 dcs实参可证(e, f){
+如果(e == 空){ 返回值 ""; };
+创建 ASTNode:n;
+n = e;
+如果(n.type == AST_LITERAL){ 返回值 ""; };      // 任何字面量：裸值传递
+如果(n.type == AST_VAR){ 返回值 ""; };          // 变量读取：slot 仍是装箱值
+如果(n.type == AST_MEMBER || n.type == AST_INDEX){ 返回值 ""; };
+如果(n.type == AST_BINARY){
+设 op = n.op;
+设 需整数 = 0;
+如果(op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR || op == TOK_PERCENT){ 需整数 = 1; };
+如果(op == TOK_EQ || op == TOK_NE || op == TOK_LT || op == TOK_GT){ 需整数 = 1; };
+如果(op == TOK_LE || op == TOK_GE || op == TOK_AND || op == TOK_OR){ 需整数 = 1; };
+如果(需整数 == 0){ 返回值 "实参含非 INT 白名单运算符"; };
+设 r1 = dcs表达式可证(n.lhs, f);
+如果(r1 != ""){ 返回值 "实参算术左值不可证: " + r1; };
+设 r2 = dcs表达式可证(n.rhs, f);
+如果(r2 != ""){ 返回值 "实参算术右值不可证: " + r2; };
+返回值 "";
+};
+如果(n.type == AST_UNARY){
+如果(n.op == TOK_MINUS || n.op == TOK_NOT){ 返回值 dcs表达式可证(n.operand, f); };
+返回值 "实参含取引用/未知一元运算";
+};
+如果(n.type == AST_CALL || n.type == AST_METHODCALL ||
+   n.type == AST_MODCALL || n.type == AST_HOOKCALL){
+设 ai = 0;
+如果(n.args != 空){
+循环(ai < n.args.长度()){
+设 ar = dcs实参可证(n.args.获取(ai), f);
+如果(ar != ""){ 返回值 ar; };
+ai = ai + 1;
+};
+};
+如果(n.block_arg != 空){ 返回值 "实参含尾随块"; };
+返回值 "";
+};
+返回值 "实参含不支持的表达式";
 };
 
 声明 dcs左值可证(lhs, f){
@@ -5627,6 +6558,7 @@ l = f.locals.获取(idx);
 返回值 "";
 };
 
+// 语句在快入口函数体里是否合法（返回 "" = 合法）
 声明 dcs语句可证(s, f){
 如果(s == 空){ 返回值 ""; };
 创建 ASTNode:n;
@@ -5702,6 +6634,17 @@ op = n.operand;
 如果(op == 空){ 返回值 ""; };
 如果(op.type == AST_CALL || op.type == AST_METHODCALL ||
    op.type == AST_MODCALL || op.type == AST_HOOKCALL){
+// 结果丢弃 ⇒ 返回值域不限；但**实参**仍要逐个可证：raw 体里对非 INT 值做
+// 算术会走裸解盒（AT-10：`打印("x=" + n)` 被编成 atl_toint(字符串盒)）。
+设 ai = 0;
+如果(op.args != 空){
+循环(ai < op.args.长度()){
+设 ar = dcs实参可证(op.args.获取(ai), f);
+如果(ar != ""){ 返回值 ar; };
+ai = ai + 1;
+};
+};
+如果(op.block_arg != 空){ 返回值 "尾随块实参"; };
 返回值 "";
 };
 如果(op.type == AST_UNARY){
@@ -5787,14 +6730,15 @@ m = all.获取(i);
 sf = m.sem_func;
 如果(sf != 空){
 sf.dom_closed = 1;
-
+// 源内注记：!推断:关 → 本函数不参与任何特化（dom_closed=0 ⇒ 使用其结果的
+// 调用方也会级联不闭合，保守但安全）；!推断:开 → 记录 force_on（挡位=R 时仍特化）。
 sf.dcs_off = 0;
 sf.force_on = 0;
 如果(m.func != 空){
 如果(m.func.dcs_off == 1){ sf.dcs_off = 1; };
 如果(m.func.dcs_off == 2){ sf.force_on = 1; };
 };
-
+// 返回域先按形态乐观置位（余归纳：自递归调用在第一轮就要看到 INT 返回）
 sf.dom_ret = 0;
 如果(m.func != 空){
 如果(dcs有值返回(m.func.then_block) == 1 && dcs有裸返回(m.func.then_block) == 0){
@@ -5817,7 +6761,7 @@ sf.dom_reason = "源内注记 !推断:关";
 };
 i = i + 1;
 };
-
+// 不动点：只降不升
 设 变化 = 1;
 设 轮 = 0;
 循环(轮 < 32 && 变化 == 1){
@@ -5844,7 +6788,7 @@ i = i + 1;
 };
 轮 = 轮 + 1;
 };
-
+// 返回域 + 不闭合函数的参数域
 i = 0;
 循环(i < all.长度()){
 创建 SemMethod:m3;
@@ -5872,6 +6816,7 @@ i = i + 1;
 返回值 0;
 };
 
+// DCS b：调用点标记（严格 INT 可证，无参数域乐观）
 声明 dcs严格可证(e, f){
 如果(e == 空){ 返回值 0; };
 创建 ASTNode:n;
@@ -5918,7 +6863,7 @@ cs = n.sem;
 
 声明 dcs标记遍历(n, f){
 如果(n == 空){ 返回值 0; };
-如果(n.type == AST_FUNC){ 返回值 0; };
+如果(n.type == AST_FUNC){ 返回值 0; };   // 匿名函数体由自己的 SemMethod 遍历
 如果(n.type == AST_CALL){
 创建 SemNode:cs;
 cs = n.sem;
@@ -5941,7 +6886,8 @@ i = i + 1;
 cs.fast_call = 1;
 cs.type_kind = T_INT;
 }又如果(g_dcs_fastotc == 1 && g_dcs_otc_count < 4096){
-
+// RAI c：⊤ 站点（闭合 callee、实参不能全证 INT）分配信念槽号。
+// 槽号由 codegen 在 .data 段发射槽、在 text 出口发桩；IR 出口站点退化为动态。
 g_dcs_otc_count = g_dcs_otc_count + 1;
 cs.otc_id = g_dcs_otc_count;
 };
@@ -5970,6 +6916,7 @@ dcs标记遍历(n.loop_item2, f);
 dcs标记遍历(n.catch_block, f);
 dcs标记遍历(n.finally_block, f);
 dcs标记遍历(n.rf_body, f);
+dcs标记遍历(n.rf_path_expr, f);
 设 ci = 0;
 如果(n.children != 空){
 循环(ci < n.children.长度()){
@@ -6005,6 +6952,8 @@ dcs标记遍历(n.show_args.获取(ci), f);
 ci = ci + 1;
 };
 };
+// 同 mark_node_kind：块实参也是函数体的一部分，块内调用同样应参与 fast_call 标记。
+dcs标记遍历(n.block_arg, f);
 返回值 0;
 };
 
@@ -6016,7 +6965,7 @@ all = dcs收集全部();
 创建 SemMethod:m;
 m = all.获取(i);
 如果(m.func != 空 && m.sem_func != 空){
-
+// 逐函数门控 —— 源内 !推断:关 一律不标记；挡位=R 只放行 !推断:开 的函数。
 设 允许 = 0;
 如果(m.sem_func.dcs_off != 1 && g_kill_special == 0){
 如果(g_flash != -1){ 允许 = 1; };
@@ -6031,6 +6980,7 @@ i = i + 1;
 返回值 0;
 };
 
+// 挡R（-Flash=R）：只测量、不发射；覆盖率打到 stderr（stdout 留给汇编产物）
 声明 dcs挡R报告(){
 创建 ArrayList:all;
 all = dcs收集全部();
@@ -6101,7 +7051,7 @@ nparams = func.fn_params.长度();
 	如果(func.fn_ret_type != 空){
 		设 rtk0 = sem_type_name_kind(func.fn_ret_type);
 		如果(rtk0 != 0){ sf.ret_type_kind = rtk0; };
-
+		// 缺陷 A：`-> 类名` 标注也要能静态派发：解析返回类（标量名不受影响）
 		设 rcls0 = sem_resolve_class_name(func.fn_ret_type);
 		如果(rcls0 != 空){
 			sf.ret_type_cls = rcls0;
@@ -6138,8 +7088,14 @@ i2 = i2 + 1;
 设 frame = locals_bytes + 256;
 frame = (frame + 15) / 16 * 16;
 sf.frame_size = frame;
+// AT-17：记住"当前正在分析的方法是哪一个"，resolve_call 用它判断
+// （a）调用点是否在实例方法体内（只有那时才有隐式 this）
+// （b）该方法是否静态（静态方法没有 this，不能虚派发）
+设 旧_cur_method = g_sem_cur_method;
+g_sem_cur_method = sm;
 resolve_node(func.then_block, sf, owner_cls);
-
+g_sem_cur_method = 旧_cur_method;
+	// 缺陷 A：无类标注时，从 `返回值 …` 反推返回类（全部一致才记录，否则留空）
 	如果(sf.ret_type_cls == 空){
 		设 irc0 = sem_func_ret_cls(func.then_block, sf);
 		如果(irc0 != 空){ sf.ret_type_cls = irc0; };
@@ -6247,12 +7203,223 @@ ib = ib + 1;
 返回值 0;
 };
 设 g_sem_dbg_count 存在;
+// 异步捕获的表示统一（必须在 sem_type_pass 之后）
+// 约定：**捕获进任务的值一律是 AT 对象（装箱值）**。
+// spawn 侧：裸 int / 裸 double 先装箱，再放进环境块；
+// 任务侧：捕获局部按"未知类型/对象"处理（读槽就是读对象指针）。
+// 为什么不让任务侧沿用外层的裸槽表示：类型推断会给任务体内的引用重新盖章
+// 打印出 `4328256` 这种地址。统一成对象表示后两侧口径一致，也不需要跨函数
+// 对齐 type_kind 这种脆弱耦合。
+// 代价：每捕获一次多一次装箱（spawn 时一次，可忽略），换来的是语义正确。
+声明 sem_clear_cap_types(节点, 名单){
+如果(节点 == 空){ 返回值 0; };
+创建 ASTNode:n;
+n = 节点;
+如果(n.type == AST_VAR && n.sval != 空 && n.sem != 空){
+设 i = 0;
+循环(i < 名单.长度()){
+如果(名单.获取(i) == n.sval){
+n.sem.type_kind = 0;
+跳出;
+};
+i = i + 1;
+};
+};
+sem_clear_cap_types(n.lhs, 名单); sem_clear_cap_types(n.rhs, 名单);
+sem_clear_cap_types(n.operand, 名单); sem_clear_cap_types(n.obj, 名单);
+sem_clear_cap_types(n.index, 名单); sem_clear_cap_types(n.callee, 名单);
+sem_clear_cap_types(n.cond, 名单); sem_clear_cap_types(n.then_block, 名单);
+sem_clear_cap_types(n.else_block, 名单); sem_clear_cap_types(n.ret_value, 名单);
+sem_clear_cap_types(n.loop_init, 名单); sem_clear_cap_types(n.loop_cond, 名单);
+sem_clear_cap_types(n.loop_count, 名单); sem_clear_cap_types(n.loop_step, 名单);
+sem_clear_cap_types(n.loop_body, 名单); sem_clear_cap_types(n.catch_block, 名单);
+sem_clear_cap_types(n.finally_block, 名单);
+设 ci = 0;
+如果(n.children != 空){
+循环(ci < n.children.长度()){ sem_clear_cap_types(n.children.获取(ci), 名单); ci = ci + 1; };
+};
+ci = 0;
+如果(n.args != 空){
+循环(ci < n.args.长度()){ sem_clear_cap_types(n.args.获取(ci), 名单); ci = ci + 1; };
+};
+ci = 0;
+如果(n.var_inits != 空){
+循环(ci < n.var_inits.长度()){ sem_clear_cap_types(n.var_inits.获取(ci), 名单); ci = ci + 1; };
+};
+ci = 0;
+如果(n.second_args != 空){
+循环(ci < n.second_args.长度()){ sem_clear_cap_types(n.second_args.获取(ci), 名单); ci = ci + 1; };
+};
+返回值 0;
+};
+// 全局字符串累加器白名单（治 `全局 s = s + "x"` 的 O(n²)）
+// 局部变量上的 `s = s + "x"` 早就被优化成 atl_str_append_self（原地追加，O(n)）；
+// 一旦有人 `设 x = s` 把引用抄走，原地追加就会篡改别人的值。
+// 安全条件：该全局名在全程序里**只出现在**下面三种位置
+// 声明初始化 `设 s = <字符串字面量>`
+// `s = <字符串字面量>`
+// `s = s + <任意表达式>`（且后缀表达式里不再提到 s）
+// 任何"把 s 当值用"的地方（传参、打印、赋给别人、取址、成员访问…）⇒ 除名。
+设 g_sem_stracc = [];          // 下标 = 全局槽号（1 基）→ 1/0
+设 g_stracc_bad = [];          // 下标同上 → 1 = 见过"当值用"的引用
+设 g_stracc_map = {};          // 名字 → 槽号（避免每个节点都线性扫全局表）
+// 单遍扫描：把"不能被原地追加"的全局标坏（O(AST)）。
+// 规则见文件头注释；这里只做一件事：凡是把该全局当**值**用的地方，一律标坏。
+声明 sem_stracc_walk(节点){
+如果(节点 == 空 || g_stracc_map == 空){ 返回值 0; };
+创建 ASTNode:n;
+n = 节点;
+如果(n.type == AST_VAR && n.sval != 空){
+设 gv = g_stracc_map[n.sval];
+如果(gv != 空){ 如果(gv > 0){ g_stracc_bad.设置(gv - 1, 1); }; };
+返回值 0;
+};
+如果(n.type == AST_ASSIGN && n.lhs != 空 && n.lhs.type == AST_VAR && n.lhs.sval != 空){
+设 gl = g_stracc_map[n.lhs.sval];
+如果(gl != 空 && gl > 0){
+// 允许：s = "字面量"
+如果(n.rhs != 空 && n.rhs.type == AST_LITERAL && n.rhs.op == LIT_STRING){ 返回值 0; };
+// 允许：s = s + 后缀（后缀里不许再提到 s）
+如果(n.rhs != 空 && n.rhs.type == AST_BINARY && n.rhs.op == TOK_PLUS &&
+   n.rhs.lhs != 空 && n.rhs.lhs.type == AST_VAR && n.rhs.lhs.sval == n.lhs.sval){
+sem_stracc_walk(n.rhs.rhs);
+返回值 0;
+};
+g_stracc_bad.设置(gl - 1, 1);
+返回值 0;
+};
+};
+// 只读接收者（`s.长度` / `s.子字符串(...)`）：字符串的方法/属性全是内建实现，
+// 不会把引用留下来 ⇒ 跳过接收者本身，但仍要扫实参等其它子节点。
+设 消费者 = 0;
+如果((n.type == AST_MEMBER || n.type == AST_METHODCALL) && n.obj != 空 &&
+   n.obj.type == AST_VAR && n.obj.sval != 空){
+设 go2 = g_stracc_map[n.obj.sval];
+如果(go2 != 空 && go2 > 0){ 消费者 = 1; };
+};
+如果(消费者 == 0){ sem_stracc_walk(n.obj); };
+sem_stracc_walk(n.lhs); sem_stracc_walk(n.rhs); sem_stracc_walk(n.operand);
+sem_stracc_walk(n.index); sem_stracc_walk(n.callee);
+sem_stracc_walk(n.cond); sem_stracc_walk(n.then_block); sem_stracc_walk(n.else_block);
+sem_stracc_walk(n.ret_value); sem_stracc_walk(n.loop_init); sem_stracc_walk(n.loop_cond);
+sem_stracc_walk(n.loop_count); sem_stracc_walk(n.loop_step); sem_stracc_walk(n.loop_body);
+sem_stracc_walk(n.catch_block); sem_stracc_walk(n.finally_block);
+设 ci = 0;
+如果(n.children != 空){
+循环(ci < n.children.长度()){ sem_stracc_walk(n.children.获取(ci)); ci = ci + 1; };
+};
+ci = 0;
+如果(n.args != 空){
+循环(ci < n.args.长度()){ sem_stracc_walk(n.args.获取(ci)); ci = ci + 1; };
+};
+ci = 0;
+如果(n.var_inits != 空){
+循环(ci < n.var_inits.长度()){ sem_stracc_walk(n.var_inits.获取(ci)); ci = ci + 1; };
+};
+ci = 0;
+如果(n.second_args != 空){
+循环(ci < n.second_args.长度()){ sem_stracc_walk(n.second_args.获取(ci)); ci = ci + 1; };
+};
+返回值 0;
+};
+声明 sem_is_stracc_global(off){
+如果(off <= 0 || g_sem_stracc == 空 || off > g_sem_stracc.长度()){ 返回值 0; };
+返回值 g_sem_stracc.获取(off - 1);
+};
+声明 sem_build_stracc_globals(){
+g_sem_stracc = [];
+设 i = 0;
+循环(i < g_sem_globals.长度()){ g_sem_stracc.添加(0); i = i + 1; };
+// 一趟走完（O(AST)）：任何"当值用"的引用都把对应全局标坏。
+// ⚠ 早期版本是"逐个全局各扫一遍全程序"，对编译器自身（~150 个全局 × 十几万节点）
+g_stracc_bad = [];
+g_stracc_map = {};
+i = 0;
+循环(i < g_sem_globals.长度()){
+g_stracc_bad.添加(0);
+g_stracc_map.设置(g_sem_globals.获取(i), i + 1);
+i = i + 1;
+};
+创建 ArrayList:全部;
+全部 = dcs收集全部();
+设 fi = 0;
+循环(fi < 全部.长度()){
+创建 SemMethod:mm3;
+mm3 = 全部.获取(fi);
+如果(mm3.func != 空){ sem_stracc_walk(mm3.func.then_block); };
+fi = fi + 1;
+};
+fi = 0;
+循环(fi < g_sem_top_exprs.长度()){
+sem_stracc_walk(g_sem_top_exprs.获取(fi));
+fi = fi + 1;
+};
+// 收口：初值是字符串字面量、非 extern、且没被标坏 ⇒ 入选
+fi = 0;
+循环(fi < g_sem_global_decls.长度()){
+创建 ASTNode:sd;
+sd = g_sem_global_decls.获取(fi);
+如果(sd != 空 && sd.var_names != 空 && sd.var_inits != 空){
+设 sj = 0;
+循环(sj < sd.var_names.长度()){
+如果(sj < sd.var_inits.长度()){
+设 名2 = sd.var_names.获取(sj);
+创建 ASTNode:si2;
+si2 = sd.var_inits.获取(sj);
+设 g2 = sem_find_global(名2);
+如果(g2 > 0 && si2 != 空 && si2.type == AST_LITERAL && si2.op == LIT_STRING &&
+   sem_global_is_extern(g2) == 0 && g_stracc_bad.获取(g2 - 1) == 0){
+g_sem_stracc.设置(g2 - 1, 1);
+};
+};
+sj = sj + 1;
+};
+};
+fi = fi + 1;
+};
+g_stracc_map = {};
+返回值 0;
+};
+声明 sem_fix_capture_types(){
+设 i = 0;
+循环(i < g_sem_tasks.长度()){
+创建 ASTNode:tn;
+tn = g_sem_tasks.获取(i);
+如果(tn != 空 && tn.async_func != 空){
+创建 SemFunc:tf2;
+tf2 = tn.async_func;
+如果(tf2.captures.长度() > 0){
+创建 ArrayList:名单;
+设 k = 0;
+循环(k < tf2.captures.长度()){
+名单.添加(tf2.captures.获取(k).获取(0));
+创建 SemLocal:il2;
+il2 = sem_find_local(tf2, tf2.captures.获取(k).获取(0));
+如果(il2 != 空){ il2.type_kind = 0; il2.type_cls = 空; };
+// 外层局部的**真实**表示要等类型推断跑完才准 —— 回填到行里给 codegen 决定装不装箱
+如果(tf2.captures.获取(k).长度() >= 4){
+创建 SemFunc:of2;
+of2 = tf2.captures.获取(k).获取(3);
+创建 SemLocal:ol2;
+ol2 = sem_find_local(of2, tf2.captures.获取(k).获取(0));
+如果(ol2 != 空){ tf2.captures.获取(k).设置(2, ol2.type_kind); };
+};
+k = k + 1;
+};
+sem_clear_cap_types(tn, 名单);
+};
+};
+i = i + 1;
+};
+返回值 0;
+};
 声明 sem_analyze(raw_decls){
 g_sem_dbg_count = 0;
 创建 ArrayList:g_sem_classes;
 创建 ArrayList:g_sem_funcs;
 创建 ArrayList:g_sem_hooks;
 创建 ArrayList:g_sem_lambdas;
+创建 ArrayList:g_sem_tasks;
 创建 ArrayList:g_sem_globals;
 创建 ArrayList:g_sem_global_decls;
 创建 ArrayList:g_sem_global_types;
@@ -6274,17 +7441,21 @@ decls = raw_decls;
 collect_decl(decls.获取(i));
 i = i + 1;
 };
-内存报告("sem-p1");
+调试内存报告("sem-p1");
 计时报告("sem-p1");
+修剪工作集();
 cs_layout_all();
-内存报告("sem-p1c");
+调试内存报告("sem-p1c");
 计时报告("sem-p1c");
+修剪工作集();
 resolve_inheritance();
-内存报告("sem-p2");
+调试内存报告("sem-p2");
 计时报告("sem-p2");
+修剪工作集();
 check_interfaces();
-内存报告("sem-p21");
+调试内存报告("sem-p21");
 计时报告("sem-p21");
+修剪工作集();
 设 i2 = 0;
 循环(i2 < g_sem_global_decls.长度()){
 创建 ASTNode:decl;
@@ -6310,8 +7481,9 @@ j = j + 1;
 };
 i2 = i2 + 1;
 };
-内存报告("sem-p25");
+调试内存报告("sem-p25");
 计时报告("sem-p25");
+修剪工作集();
 设 i_pre = 0;
 循环(i_pre < g_sem_classes.长度()){
 创建 SemClass:c_pre;
@@ -6345,8 +7517,10 @@ fn_pre3 = m_pre3.func;
 prescan_global_types(fn_pre3.then_block);
 i_pre3 = i_pre3 + 1;
 };
-内存报告("sem-p27");
+调试内存报告("sem-p27");
 计时报告("sem-p27");
+修剪工作集();
+sem_build_virt_names();   // AT-17：先把"被覆盖过的方法名"这张小表建好（O(类×方法) 一次）
 设 i3 = 0;
 循环(i3 < g_sem_classes.长度()){
 创建 SemClass:c;
@@ -6377,20 +7551,34 @@ m = g_sem_hooks.获取(i5);
 sem_analyze_func_sm(m.func, 空, m);
 i5 = i5 + 1;
 };
-
+// DCS（三级作用域）：
+// 项目级 `设 编译挡位 = …` **先于类型推断**应用（覆盖全局旗标；-nofastfn 硬开关除外）
+// —— 挡3 的 g_dom3 也由它决定，必须赶在 sem_type_pass 之前
+// -nofastfn：全关（不分析/不标记/不报告）
+// -Flash=R：只分析 + 报告，不标记普通函数（!推断:开 的函数例外，见 dcs标记调用）
 如果(g_kill_special == 0){
 项目挡位应用();
 };
+如果(g_sem_dbg_mem == 1){ 调试内存报告("sem-f1-funcloop"); };
 如果(g_dom3 == 1){
-全局域构建();
+全局域构建();      // 挡3：全局字面量流建表（必须在 sem_type_pass 之前）
 };
+// GIM 第一遍（类型推断**之前**）：此时局部 type_kind 还没推断出来，判据里
+// "局部是裸 int"那一支自然不生效 ⇒ 结果是保守子集。它的用途只有一个：
+// 让 sem_type_pass 知道"这些全局是整数"，从而把 `s = s + 全局` 的 s 保持成裸 int
+// （这是全局循环能跑到局部量级的**关键**）。
+sem_build_int_globals();
 sem_type_pass();
+sem_fix_capture_types();   // 异步捕获：把推断出来的局部表示回填到任务帧
+如果(g_sem_dbg_mem == 1){ 调试内存报告("sem-f2-typepass"); };
 如果(g_dcs_off == 0 || g_flash == -1){
 dcs分析();
 };
+如果(g_sem_dbg_mem == 1){ 调试内存报告("sem-f3-dcs"); };
 如果(g_kill_special == 0){
 dcs标记调用();
 };
+如果(g_sem_dbg_mem == 1){ 调试内存报告("sem-f4-dcsmark"); };
 如果(g_flash == -1){
 dcs挡R报告();
 };
@@ -6413,8 +7601,17 @@ i37 = i37 + 1;
 resolve_node(g_sem_top_exprs.获取(i38), topf, 空);
 i38 = i38 + 1;
 };
+// 类方法 / 顶层函数 / hook / 异步块，**漏了顶层语句自己这一份 locals**
+// （topf.locals 在这一步之前还是空的）。后果：`设 j = 0;` 在顶层循环里是装箱
+sem_type_pass_top(topf);
+// 顶层语句解析完之后，才算得准"全局白名单"两件套
+// ⚠ 必须在上面这个循环**之后**：顶层语句的 n.sem 是这一步才填上的，
+// GIM 第二遍（此时局部 type_kind 与顶层 sem 都已就位）⇒ 第一遍的超集。
+sem_build_int_globals();
+sem_build_stracc_globals();
 g_sem_top_func = topf;
 g_sem_top_locals_n = topf.locals.长度();
+如果(g_sem_dbg_mem == 1){ 调试内存报告("sem-f5-topexpr"); };
 collect_entries();
 返回值 0;
 };
@@ -6429,6 +7626,7 @@ collect_entries();
 如果(k == SN_METHOD){ 返回值 "METHOD"; };
 如果(k == SN_BUILTIN){ 返回值 "BUILTIN"; };
 如果(k == SN_LAMBDA){ 返回值 "LAMBDA"; };
+如果(k == SN_LAMBDA_G){ 返回值 "LAMBDA_G"; };
 如果(k == SN_PKGFUNC){ 返回值 "PKGFUNC"; };
 如果(k == SN_STRMETHOD){ 返回值 "STRMETHOD"; };
 如果(k == SN_MODCALL){ 返回值 "MODCALL"; };
@@ -6447,13 +7645,13 @@ node = raw_node;
 设 pad = "";
 设 n = indent;
 循环(n > 0){
-pad = pad + "  ";
+pad = pad + " ";
 n = n - 1;
 };
 如果(node.sem != 空){
 创建 SemNode:s;
 s = node.sem;
-如果(s.kind >= SN_LOCAL && s.kind <= SN_MEM_BUILTIN){
+如果(s.kind >= SN_LOCAL && s.kind <= SN_MEM_BUILTIN || s.kind == SN_LAMBDA_G){
 设 info = pad + "sem: " + irf_sem_kind_name(s.kind);
 如果(s.kind == SN_LOCAL || s.kind == SN_FIELD || s.kind == SN_GLOBAL){
 info = info + " offset=" + s.offset;

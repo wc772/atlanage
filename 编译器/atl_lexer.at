@@ -90,10 +90,10 @@
 设 TOK_BXOREQ = 113;
 设 TOK_SHLEQ = 114;
 设 TOK_SHREQ = 115;
-设 TOK_COALESCE = 116;
-设 TOK_CSTRUCT = 117;
-设 TOK_MODULE = 119;
-设 TOK_EXTERNAL = 120;
+设 TOK_COALESCE = 116;    // ?? 空合并
+设 TOK_CSTRUCT = 117;     // C结构 (C 兼容结构体声明, Phase 2)
+设 TOK_MODULE = 119;      // 模块 名;
+设 TOK_EXTERNAL = 120;    // 外部("符号") 声明/设 ...
 设 TOK_TIME_KW = 94;
 设 TOK_DESTROY = 95;
 设 TOK_THROW = 96;
@@ -111,6 +111,7 @@
 设 TOK_QUESTION = 108;
 设 TOK_BACKSLASH = 109;
 设 TOK_ARROW = 118;
+
 类 Token {
 公开:
 设 type 存在;
@@ -181,8 +182,8 @@ g_keywords = [];
 字典设置(g_keywords, "Token结构", TOK_STRUCT_KW);
 字典设置(g_keywords, "监听", TOK_LISTEN);
 字典设置(g_keywords, "games", TOK_GAMES);
-字典设置(g_keywords, "当", TOK_WHEN);
-字典设置(g_keywords, "每帧", TOK_GAMES);
+字典设置(g_keywords, "当", TOK_WHEN);       // 控件事件块: 当.点击{...}
+字典设置(g_keywords, "每帧", TOK_GAMES);    // 帧循环别名: 每帧{...} = games(){...}
 字典设置(g_keywords, "时间", TOK_TIME_KW);
 字典设置(g_keywords, "销毁", TOK_DESTROY);
 字典设置(g_keywords, "抛出", TOK_THROW);
@@ -203,12 +204,12 @@ g_keywords = [];
 字典设置(g_keywords, "左移", TOK_SHL);
 字典设置(g_keywords, "右移", TOK_SHR);
 字典设置(g_keywords, "取反", TOK_TILDE);
-字典设置(g_keywords, "是", TOK_IS);
-字典设置(g_keywords, "异步", TOK_ASYNC);
+字典设置(g_keywords, "是", TOK_IS);   // 模式匹配类型分支
+字典设置(g_keywords, "异步", TOK_ASYNC);  // 语言级并发: 异步 {块} → 任务对象
 字典设置(g_keywords, "True", TOK_TRUE);
 字典设置(g_keywords, "False", TOK_FALSE);
 如果(g_keywords.个数() < 10){
-报错("内部断言: 关键字表只有 " + g_keywords.个数() + " 个条目,词法器已经坏了 —— 真丢人,不许说出去");
+报错("内部断言: 关键字表只有 " + g_keywords.个数() + " 个条目,词法器已经坏了");
 };
 返回值 0;
 };
@@ -342,7 +343,7 @@ pos = pos + 1;
 };
 如果(cp == 34 || cp == 8220){
 设 闭合引号 = 34;
-如果(cp == 8220){ 闭合引号 = 8221; };
+如果(cp == 8220){ 闭合引号 = 8221; };   // 中文引号严格配对: “ 开 → ” 闭, 中间 " 是普通字符
 pos = pos + 1;
 col = col + 1;
 创建 StringBuffer:sb;
@@ -381,7 +382,7 @@ pos = pos + 1;
 如果(esc2 == 34){ interp_sb.追加("\""); matched2 = 1; };
 如果(esc2 == 8221){ interp_sb.追加("”"); matched2 = 1; };
 如果(esc2 == 8220){ interp_sb.追加("“"); matched2 = 1; };
-如果(esc2 == 35){ interp_sb.追加("#"); matched2 = 1; };
+如果(esc2 == 35){ interp_sb.追加("#"); matched2 = 1; };  // \# → 字面 #（\#{ 即字面 #{）
 设 pos_extra2 = 0;
 如果(esc2 == 120){
 设 hv2 = 0;
@@ -436,7 +437,7 @@ pos = pos + 1;
 如果(esc == 34){ sb.追加("\""); matched = 1; };
 如果(esc == 8221){ sb.追加("”"); matched = 1; };
 如果(esc == 8220){ sb.追加("“"); matched = 1; };
-如果(esc == 35){ sb.追加("#"); matched = 1; };
+如果(esc == 35){ sb.追加("#"); matched = 1; };  // \# → 字面 #（\#{ 即字面 #{）
 设 pos_extra = 0;
 如果(esc == 120){
 设 hv = 0;
@@ -451,7 +452,7 @@ pos = pos + 1;
 nh = nh + 1;
 };
 如果(nh == 0){
-sb.追加("x");
+sb.追加("x");      // 无十六进制位: 按字面 x（对齐 C 侧）
 }否则{
 sb.追加字符(hv);
 pos_extra = nh;
@@ -627,12 +628,12 @@ tokens.添加(t);
 如果(cp == 65371){ 创建 Token:t(TOK_LBRACE, "｛", line, col); tokens.添加(t); pos = pos + 1; 继续; };
 如果(cp == 65373){ 创建 Token:t(TOK_RBRACE, "｝", line, col); tokens.添加(t); pos = pos + 1; 继续; };
 如果(cp == 8221){
-报错("第" + line + "行: 多余的右引号 ”——欧尼酱我不认识这个");
+报错("第" + line + "行: 多余的右引号 ”");
 pos = pos + 1;
 继续;
 };
 如果(cp >= 65280 && cp <= 65535){
-报错("第" + line + "行: 全角符号 '" + 字符(cp) + "'——欧尼酱我不认识这个");
+报错("第" + line + "行: 全角符号 '" + 字符(cp) + "'");
 pos = pos + 1;
 继续;
 };
@@ -734,7 +735,7 @@ tokens.添加(t);
 pos = pos + 2;
 继续;
 };
-
+// 复合赋值
 如果(cp == 42 && cp2 == 61){
 创建 Token:t(TOK_STAREQ, "*=", line, col);
 tokens.添加(t);

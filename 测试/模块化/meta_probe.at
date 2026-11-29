@@ -1,0 +1,48 @@
+引用.文件("../../self-hosted/atl_ds.at");
+
+声明 按分隔(s, sep){
+    设 out = [];
+    设 cur = "";
+    设 i = 0;
+    循环(i < s.长度()){
+        设 c = s.子字符串(i, i + 1);
+        如果(c == sep){
+            out.添加(cur);
+            cur = "";
+        }否则{
+            cur = cur + c;
+        };
+        i = i + 1;
+    };
+    out.添加(cur);
+    返回值 out;
+};
+
+设 content = 字节读取("测试/模块化/mathmod.obj.atmeta", 0, 8388608);
+打印("bytes=" + content.长度());
+设 lines = 按分隔(content, "\n");
+创建 StringBuffer:pkg_body;
+设 module_name = "";
+设 i = 0;
+循环(i < lines.长度()){
+    设 line = lines.获取(i);
+    如果(line.长度() > 0){
+        设 f = 按分隔(line, "|");
+        打印("line=" + i + " kind=" + f.获取(0) + " n=" + f.长度());
+        如果(f.获取(0) == "MODULE" && f.长度() >= 2){ module_name = f.获取(1); };
+        如果(f.获取(0) == "FUNC" && f.长度() >= 4){
+            pkg_body.追加("外部(\"" + f.获取(2) + "\") 声明 " + f.获取(1) + "(" + f.获取(3) + ")");
+            如果(f.长度() >= 5 && f.获取(4) != ""){ pkg_body.追加(" -> " + f.获取(4)); };
+            pkg_body.追加(";\n");
+        };
+    };
+    i = i + 1;
+};
+打印("module=" + module_name + " body_len=" + pkg_body.构建().长度());
+创建 StringBuffer:out;
+如果(module_name != "" && pkg_body.构建().长度() > 0){
+    out.追加("包 " + module_name + " {\n公开:\n");
+    out.追加(pkg_body.构建());
+    out.追加("};\n");
+};
+打印("stub=" + out.构建());

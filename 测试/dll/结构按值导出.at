@@ -1,0 +1,69 @@
+// Phase 2c: DLL 导出侧 C结构 按值 ABI（8B/16B INTEGER/SSE、>16B 隐藏返回指针）
+C结构 Point {
+    x: i32;
+    y: i32;
+};
+
+C结构 TwoInts {
+    a: i64;
+    b: i64;
+};
+
+C结构 TwoDoubles {
+    x: f64;
+    y: f64;
+};
+
+C结构 ThreeInts {
+    a: i64;
+    b: i64;
+    c: i64;
+};
+
+C结构 Mixed {
+    id: i64;
+    x: f32;
+    y: f32;
+};
+
+导出("ATPointSum", 签名="Point->i32") 声明 point_sum(p){
+    返回值 p.x + p.y;
+};
+
+导出("ATMakePoint", 签名="i32,i32->Point") 声明 make_point(x, y){
+    返回值 创建 Point(x, y);
+};
+
+导出("ATTwoIntsDiff", 签名="TwoInts->i64") 声明 two_ints_diff(v){
+    返回值 v.a - v.b;
+};
+
+导出("ATMakeTwoInts", 签名="i64,i64->TwoInts") 声明 make_two_ints(a, b){
+    返回值 创建 TwoInts(a, b);
+};
+
+导出("ATTwoDoublesSum", 签名="TwoDoubles->f64") 声明 two_doubles_sum(v){
+    返回值 v.x + v.y;
+};
+
+导出("ATMakeTwoDoubles", 签名="f64,f64->TwoDoubles") 声明 make_two_doubles(x, y){
+    返回值 创建 TwoDoubles(x, y);
+};
+
+导出("ATThreeIntsSum", 签名="ThreeInts->i64") 声明 three_ints_sum(v){
+    返回值 v.a + v.b + v.c;
+};
+
+导出("ATMakeThreeInts", 签名="i64,i64,i64->ThreeInts") 声明 make_three_ints(a, b, c){
+    返回值 创建 ThreeInts(a, b, c);
+};
+
+导出("ATMixedScore", 签名="Mixed->f64") 声明 mixed_score(v){
+    返回值 v.id + v.x + v.y;
+};
+
+导出("ATMakeMixed", 签名="i64,f32,f32->Mixed") 声明 make_mixed(i, x, y){
+    返回值 创建 Mixed(i, x, y);
+};
+
+打印("at-dll-structbyval-loaded");

@@ -1,14 +1,39 @@
+// 期望: === zip: stored 解压 ===
+// 期望: 已解压 3 个条目 → s_out
+// 期望: stored 清单版本=1.0.0
+// 期望: stored 数据大小=34
+// 期望: === zip: deflate 解压 ===
+// 期望: 已解压 3 个条目 → d_out
+// 期望: deflate 清单版本=1.0.0
+// 期望: deflate 首行含=1
+// 期望: deflate 入口行数=31
+// 期望: deflate 数据大小=34
+// 期望: === publish: 打包→解回 闭环 ===
+// 期望: 已解压 2 个条目 → p_out
+// 期望: 回解清单含包名=1
+// 期望: 回解入口含=1
+// 测试: 包管理 缺口批3（deflate 解压 + publish 打包闭环）
+// 夹具: 测试/夹具/stored.zip + deflate.zip（python zipfile 预生成, 提交入库;
+// 独立于 测试/包/——避免 atp搜索 遍历到二进制文件）。zip 内 deflate = raw deflate
+// （无 zlib 头, CPython zipfile wbits=-15）: 固定哈夫曼 + LZ77 + stored 块。
+// publish = atp打包 stored zip（CRC32 表循环）→ atp解压 解回比对（全本地闭环）。
+// 注意: 字节读取 返回值是 T_UNKNOWN——方法调用(.长度/.字节/.字节子串)动态分派
+// 不可靠（坑6）——验证一律经 T_STR 引子中转（atp文本含行/atp行数/atp清单取值）;
+// 二进制大小验证用 打开文件+文件大小。文件名含中文 → atp拼名 UTF-8 解码。
+// 隔离: 系统.切换目录 到 _73atp_tmp（与 _69atp_tmp 同类, 已入 .gitignore）。
+
 引用.模块导入("../工具/atp/atp.at");
 
 类 zip发布测试 {
 公开:
     声明 运行(){
-        设 临时 = "_73atp_tmp";
+        设 临时 = "W:/ARTI_Language Actuators New_age(atlanage)/_73atp_tmp";
         创建文件夹("" + 临时);
         系统.切换目录(临时);
 
+        // 1. stored 解压 + 清单/中文名文件大小验证
         打印("=== zip: stored 解压 ===");
-        设 rc1 = 引用.atp解压("../stored.zip", "s_out");
+        设 rc1 = 引用.atp解压("W:/ARTI_Language Actuators New_age(atlanage)/测试/夹具/stored.zip", "s_out");
         设 清单1 = 字节读取("s_out/atp.json", 0, 1048576);
         如果(清单1 == 空){
             打印("stored 清单=空");
@@ -23,8 +48,9 @@
         };
         打印("stored 数据大小=" + 数据大小1);
 
+        // 2. deflate 解压（固定哈夫曼 + LZ77 + stored 块; 中文名+含 NUL 内容）
         打印("=== zip: deflate 解压 ===");
-        设 rc2 = 引用.atp解压("../deflate.zip", "d_out");
+        设 rc2 = 引用.atp解压("W:/ARTI_Language Actuators New_age(atlanage)/测试/夹具/deflate.zip", "d_out");
         设 清单2 = 字节读取("d_out/atp.json", 0, 1048576);
         如果(清单2 == 空){
             打印("deflate 清单=空");
@@ -39,7 +65,7 @@
             打印("deflate 首行含=" + 首行含);
             打印("deflate 入口行数=" + 引用.atp行数(入口));
         };
-
+        // 数据.txt 含 NUL（0x00）→ 字符串截断, 用文件大小验证二进制安全
         设 hd = 打开文件("d_out/数据.txt");
         设 数据大小2 = 0;
         如果(hd != 0){
@@ -48,6 +74,7 @@
         };
         打印("deflate 数据大小=" + 数据大小2);
 
+        // 3. publish 闭环: 自建包 → atp打包 → atp解压 解回 → 比对
         打印("=== publish: 打包→解回 闭环 ===");
         创建文件夹("包");
         创建文件夹("包/演示包");

@@ -56,8 +56,11 @@
 设 AST_LISTEN_EVENT = 68;
 设 AST_WHEN = 69;
 设 AST_UI_BLOCK = 70;
-设 AST_CSTRUCT = 71;
-设 AST_MODULE = 72;
+设 AST_CSTRUCT = 71;     // C结构 声明（Phase 2：C 兼容结构体）
+设 AST_MODULE = 72;      // 模块 名称;
+设 AST_FRAME_SEG = 73;   // AUI V3 帧.始/末/终/异步（带属性/时长/块）
+// AUI V3 严格语言面（V3 不向下兼容）；由 atlv1 在链入 标准库/AUI3/入口.at 时置 1。
+设 g_aui3_mode = 0;
 设 LIT_INT = 0;
 设 LIT_FLOAT = 1;
 设 LIT_STRING = 2;
@@ -74,13 +77,14 @@
 设 ACCESS_PRIVATE = 1;
 设 ACCESS_PROTECTED = 2;
 设 ACCESS_STATIC = 3;
+
 类 ASTNode {
 公开:
 设 type 存在;
 设 line 存在;
 设 col 存在;
 设 ival 存在;
-设 bin_width 存在;
+设 bin_width 存在;   // 二进制写入[位宽](...): 8/16/32/64/128, 0 = 未指定位宽(介绍.md:362-379)
 设 fval 存在;
 设 sval 存在;
 设 op 存在;
@@ -94,6 +98,9 @@
 设 callee 存在;
 设 cond 存在;
 设 then_block 存在;
+设 frame_kind 存在;   // AUI V3 帧.始/末/终/异步
+设 frame_args 存在;
+设 frame_count 存在;
 设 else_block 存在;
 设 ret_value 存在;
 设 loop_kind 存在;
@@ -105,12 +112,13 @@
 设 loop_item2 存在;
 设 loop_body 存在;
 设 is_exist 存在;
+ 设 ctor_skip 存在;   // A0：`创建 T:v;` 紧跟 `v = …;` ⇒ 这个 new 必然被覆盖，代码生成跳过它
 设 is_group 存在;
 设 var_type_tag 存在;
 设 is_const 存在;
 设 is_ctor 存在;
 设 is_default 存在;
-设 dcs_off 存在;
+设 dcs_off 存在;      // 源内注记（）：0=无 / 1=!推断:关 / 2=!推断:开
 设 is_cond_select 存在;
 设 case_cond 存在;
 设 case_kind 存在;
@@ -126,11 +134,18 @@
 设 arr_size 存在;
 设 arr_init 存在;
 设 new_cls_name 存在;
- 设 cs_fields 存在;
- 设 cs_types 存在;
- 设 cs_arrays 存在;
- 设 cs_align 存在;
- 设 cs_packed 存在;
+设 show_end 存在;
+设 show_has_size 存在;
+设 show_w_expr 存在;
+设 show_h_expr 存在;
+设 color_expr 存在;
+设 is_filled 存在;
+设 alpha_expr 存在;
+设 cs_fields 存在;
+设 cs_types 存在;
+设 cs_arrays 存在;
+设 cs_align 存在;
+设 cs_packed 存在;
 设 mod_name 存在;
 设 method_name 存在;
 设 cls_name 存在;
@@ -145,11 +160,8 @@
 设 hk_name 存在;
 设 rf_path 存在;
 设 rf_body 存在;
+设 rf_path_expr 存在;   // 读取文件(<表达式>)：路径表达式；空 = 用 rf_path 的字面拼接结果
 设 wait_unit 存在;
-设 show_end 存在;
-设 show_has_size 存在;
-设 show_w_expr 存在;
-设 show_h_expr 存在;
 设 children 存在;
 设 args 存在;
 设 var_names 存在;
@@ -159,11 +171,11 @@
 设 fn_param_types 存在;
 设 fn_ret_type 存在;
 设 fn_vararg 存在;
-设 is_public 存在;
-设 is_extern 存在;
-设 extern_label 存在;
-设 module_name 存在;
-设 var_type_name 存在;
+设 is_public 存在;       // 顶层 公开 声明/全局（模块导出）
+设 is_extern 存在;       // 外部("符号") 声明/全局（模块导入桩）
+设 extern_label 存在;    // 外部目标符号名
+设 module_name 存在;     // 模块声明中的模块名
+设 var_type_name 存在;   // 外部全局类型名（外部 设 g: i32）
 设 hk_param_types 存在;
 设 cls_members 存在;
 设 new_args 存在;
@@ -174,9 +186,6 @@
 设 base_expr 存在;
 设 pair_left 存在;
 设 pair_right 存在;
-设 color_expr 存在;
-设 is_filled 存在;
-设 alpha_expr 存在;
 设 named_args 存在;
 设 block_arg 存在;
 设 second_args 存在;
@@ -251,11 +260,8 @@ fn_name = 空;
 hk_name = 空;
 rf_path = 空;
 rf_body = 空;
+rf_path_expr = 空;
 wait_unit = 0;
-show_end = 0;
-show_has_size = 0;
-show_w_expr = 空;
-show_h_expr = 空;
 children = 空;
 args = 空;
 var_names = 空;
@@ -274,15 +280,19 @@ fn_ret_type = 空;
 cls_members = 空;
 new_args = 空;
 asm_stmts = 空;
+show_end = 0;
+show_has_size = 0;
+show_w_expr = 空;
+show_h_expr = 空;
 show_args = 空;
+color_expr = 空;
+is_filled = 0;
+alpha_expr = 空;
 struct_types = 空;
 sem = 空;
 base_expr = 空;
 pair_left = 空;
 pair_right = 空;
-color_expr = 空;
-is_filled = 0;
-alpha_expr = 空;
 named_args = 空;
 block_arg = 空;
 second_args = 空;
@@ -380,9 +390,9 @@ new_args = 创建 ArrayList;
 };
 返回值 0;
 };
-声明 ensure_hk_param_types(){
-如果(hk_param_types == 空){
-hk_param_types = 创建 ArrayList;
+ 声明 ensure_hk_param_types(){
+ 如果(hk_param_types == 空){
+ hk_param_types = 创建 ArrayList;
 };
 返回值 0;
 };
@@ -393,6 +403,7 @@ hk_param_types = 创建 ArrayList;
  返回值 0;
  };
 };
+
 类 Parser {
 公开:
 设 tokens 存在;
@@ -534,6 +545,9 @@ n.lhs = val;
 如果(t == TOK_LISTEN){ 返回值 1; };
 如果(t == TOK_READFILE){ 返回值 1; };
 如果(t == TOK_ASM){ 返回值 1; };
+// 关键字可作名字：方法名 `继续`（帧句柄.继续）。语句位置 parse_statement
+// 仍先识别 TOK_CONTINUE 为 continue，不会破坏 `继续;`。
+如果(t == TOK_CONTINUE){ 返回值 1; };
 返回值 0;
 };
 声明 expect_name(what){
@@ -552,6 +566,70 @@ had_error = 1;
 如果(cur_type() == TOK_RBRACE){ 返回值 0; };
 advance();
 };
+返回值 0;
+};
+// A0（分配即消解）：`创建 T:v;` 后面紧跟 `v = …;` 时，第一句造出来的实例
+// 语义分析仍按"v 的类型 = T"登记（静态派发/字段布局都不变）。
+// ⚠ 为什么不在源码里删这两行：删掉声明会让 v 失去类型注解，字段访问退化成动态查找，
+// ⚠ 只在「构造无实参」时生效：有实参的构造可能带副作用，不能省。
+// ⚠ 必须**全树扫**：`循环{…}` / `如果{…}` / `捕获{…}` 的语句表由各自的解析函数直接攒，
+声明 ctor_skip扫描(list){
+设 ci = 0;
+循环(ci + 1 < list.长度()){
+设 a = list.获取(ci);
+设 b = list.获取(ci + 1);
+如果(a != 空 && b != 空 && a.type == AST_ASSIGN && b.type == AST_ASSIGN && b.op == TOK_ASSIGN){
+如果(a.rhs != 空 && a.rhs.type == AST_NEW && a.lhs != 空 && a.lhs.type == AST_VAR){
+如果(b.lhs != 空 && b.lhs.type == AST_VAR && b.lhs.sval == a.lhs.sval){
+// ⚠ 必须写成 `设 无参`（有空格）：`设无参` 会被词法当成**一个标识符**，
+// 等于声明了一个叫「设无参」的变量、而 `无参` 仍是别的东西 —— A0 因此整整一轮没生效。
+设 无参 = 1;
+如果(a.rhs.new_args != 空 && a.rhs.new_args.长度() > 0){ 无参 = 0; };
+如果(无参 == 1){ a.ctor_skip = 1; };
+};
+};
+};
+ci = ci + 1;
+};
+返回值 0;
+};
+声明 ctor_skip遍历(n){
+如果(n == 空){ 返回值 0; };
+// ⚠ 只对 AST_BLOCK 递归 children：`children` 并不总是节点表
+// AST_ENUM / AST_STRUCT 的 children 里放的是**成员名字符串**。对字符串取 `.type`
+// 会触发运行期"对空对象/不存在的字段做访问"（第一版全树扫就是这么把 02/23 两个用例编译崩的）。
+如果(n.type == AST_BLOCK){
+如果(n.children != 空){
+ctor_skip扫描(n.children);
+设 bi2 = 0;
+循环(bi2 < n.children.长度()){
+ctor_skip遍历(n.children.获取(bi2));
+bi2 = bi2 + 1;
+};
+};
+};
+如果(n.cls_members != 空){
+ctor_skip扫描(n.cls_members);
+设 mi = 0;
+循环(mi < n.cls_members.长度()){
+ctor_skip遍历(n.cls_members.获取(mi));
+mi = mi + 1;
+};
+};
+如果(n.if_methods != 空){
+设 ii = 0;
+循环(ii < n.if_methods.长度()){
+ctor_skip遍历(n.if_methods.获取(ii));
+ii = ii + 1;
+};
+};
+ctor_skip遍历(n.then_block);
+ctor_skip遍历(n.else_block);
+ctor_skip遍历(n.loop_body);
+ctor_skip遍历(n.catch_block);
+ctor_skip遍历(n.finally_block);
+ctor_skip遍历(n.rf_body);
+ctor_skip遍历(n.block_arg);
 返回值 0;
 };
 声明 parse_program(){
@@ -597,16 +675,24 @@ decls.添加(extra.获取(ei));
 ei = ei + 1;
 };
 };
+// A0：解析完成后全树扫一遍，给"造完即被覆盖"的 `创建 T:v;` 打 ctor_skip 标记
+设 dk = 0;
+循环(dk < decls.长度()){
+ctor_skip遍历(decls.获取(dk));
+dk = dk + 1;
+};
 返回值 decls;
 };
-
+// 源内注记（）：`!推断:关` / `!推断:开`
+// 函数级指令，作用于紧随其后的函数/方法声明（类体、包体内同样可用）。
+// 只认 `!推断`，其它 `!xxx` 维持原样（按表达式走），避免误伤逻辑非语句。
 声明 is_推断注记(){
 如果(cur_type() != TOK_NOT){ 返回值 0; };
 设 tk = lexer_peek();
 如果(tk.type == TOK_IDENT && tk.text == "推断"){ 返回值 1; };
 返回值 0;
 };
-
+// 返回值：1=关 / 2=开（出错返回 1 并置 had_error）
 声明 parse_推断注记(){
 advance();
 设 w = expect_name("推断");
@@ -656,7 +742,7 @@ d0.dcs_off = dv;
 };
 如果(t == TOK_CLASS){ 返回值 parse_class(); };
 如果(t == TOK_CSTRUCT){ 返回值 parse_cstruct(); };
-
+// 前缀修饰: 紧凑 C结构 ... / 对齐(n) C结构 ...
 如果(t == TOK_IDENT && cur_text() == "紧凑"){
 advance();
 设 csp = parse_cstruct();
@@ -736,7 +822,7 @@ expect(TOK_RPAREN, ")");
   创建 ASTNode:n(AST_VARDECL, line0, col0);
   n.ensure_vars();
   如果(check(TOK_CONST)){ n.is_const = 1; };
-  advance();
+  advance();  // 设/固定
   n.var_names.添加(expect_name("全局变量名"));
   如果(accept(TOK_COLON)){ n.var_type_name = expect_name("类型名"); };
   n.var_inits.添加(空);
@@ -751,7 +837,7 @@ expect(TOK_RPAREN, ")");
 声明 parse_package(){
 创建 ASTNode:n(AST_PACKAGE, cur_line(), cur_col());
 n.ensure_pkg_members();
-advance();
+advance();  // 消费"包"
 n.pkg_name = expect_name("包名");
 expect(TOK_LBRACE, "{");
 循环(cur_type() != TOK_RBRACE && cur_type() != TOK_EOF){
@@ -781,7 +867,7 @@ advance();
 expect_name("类型参数");
 如果(check(TOK_LT)){
 advance();
-循环(1){
+循环{
 expect_name("类型参数");
 如果(accept(TOK_COMMA)){ 继续; };
 如果(accept(TOK_SHR)){ closed = 1; 跳出; };
@@ -807,12 +893,12 @@ advance();
 声明 try_type_params_inner(){
 如果(cur_type() != TOK_IDENT){ 返回值 0; };
 advance();
-循环(1){
+循环{
 如果(check(TOK_LT)){
 advance();
 如果(cur_type() != TOK_IDENT){ 返回值 0; };
 advance();
-循环(1){
+循环{
 如果(accept(TOK_COMMA)){
 如果(cur_type() != TOK_IDENT){ 返回值 0; };
 advance();
@@ -870,7 +956,7 @@ expect(TOK_RBRACE, "}");
  n.ensure_cs_fields();
  n.cs_align = 0;
  n.cs_packed = 0;
- advance();
+ advance();  // 消费 "C结构"
  n.cls_name = expect_name("C结构名");
  expect(TOK_LBRACE, "{");
  循环(cur_type() != TOK_RBRACE && cur_type() != TOK_EOF){
@@ -914,7 +1000,7 @@ expect(TOK_RBRACE, "}");
 声明 parse_class(){
 创建 ASTNode:n(AST_CLASS, cur_line(), cur_col());
 n.ensure_cls_members();
-advance();
+advance();  // 消费"类"
 n.cls_name = expect_name("类名");
 parse_type_params();
 如果(accept(TOK_EXTENDS)){
@@ -922,7 +1008,7 @@ n.cls_parent = expect_name("父类名");
 };
 如果(accept(TOK_IMPLEMENTS)){
 n.ensure_cls_implements();
-循环(1){
+循环{
 n.cls_implements.添加(expect_name("接口名"));
 如果(accept(TOK_COMMA) == 0){ 跳出; };
 };
@@ -982,7 +1068,7 @@ accept(TOK_SEMI);
 };
 声明 parse_interface(){
 创建 ASTNode:n(AST_INTERFACE, cur_line(), cur_col());
-advance();
+advance();  // 消费"接口"
 n.cls_name = expect_name("接口名");
 如果(accept(TOK_EXTENDS)){
 n.if_parent = expect_name("父接口名");
@@ -1026,7 +1112,7 @@ accept(TOK_SEMI);
 声明 parse_func_decl(){
 创建 ASTNode:n(AST_FUNC, cur_line(), cur_col());
 n.ensure_fn_params();
-advance();
+advance();  // 消费"声明"
 如果(check(TOK_TILDE)){
 advance();
 设 dname = expect_name("析构函数名");
@@ -1065,7 +1151,7 @@ accept(TOK_SEMI);
 声明 parse_func_decl_ctor(){
 创建 ASTNode:n(AST_FUNC, cur_line(), cur_col());
 n.ensure_fn_params();
-advance();
+advance();  // 消费"构造"
 n.fn_name = "构造";
 n.is_ctor = 1;
 expect(TOK_LPAREN, "(");
@@ -1097,7 +1183,7 @@ accept(TOK_SEMI);
 声明 parse_hook_decl(){
 创建 ASTNode:n(AST_HOOK, cur_line(), cur_col());
 n.ensure_hk_param_types();
-advance();
+advance();  // 消费"创建引子"
 n.hk_name = expect_name("引子名");
 n.method_name = n.hk_name;
 expect(TOK_LPAREN, "(");
@@ -1124,6 +1210,7 @@ synchronize();
 };
 };
 expect(TOK_RBRACE, "}");
+ctor_skip扫描(n.children);
 返回值 n;
 };
 声明 parse_show_node(){
@@ -1132,11 +1219,11 @@ n.ensure_show_args();
 advance();
 如果(check(TOK_LPAREN)){
 advance();
-n.show_w_expr = parse_expr();
+ n.show_w_expr = parse_expr();
 expect(TOK_COMMA, ",");
-n.show_h_expr = parse_expr();
+ n.show_h_expr = parse_expr();
 expect(TOK_RPAREN, ")");
-n.show_has_size = 1;
+ n.show_has_size = 1;
 };
 循环(accept(TOK_SHL)){
 如果(check(TOK_END)){ n.show_end = 1; advance(); 跳出; };
@@ -1149,7 +1236,7 @@ n.show_args.添加(parse_expr());
 n.ensure_vars();
 设 is_const = 0;
 如果(check(TOK_CONST)){ is_const = 1; };
-advance();
+advance();  // 消费"设"或"固定"
 如果(is_const == 1){
 n.is_const = 1;
 如果(check(TOK_GROUP)){ n.is_group = 1; n.var_type_tag = 3; advance(); };
@@ -1233,6 +1320,17 @@ accept(TOK_SEMI);
 创建 ASTNode:n(AST_READFILE, cur_line(), cur_col());
 advance();
 expect(TOK_LPAREN, "(");
+// 旧实现无差别把括号内 token 原样拼成字面路径，`读取文件(路径)` 会把变量**名**
+// 当文件名（打开失败 → atl_file_read 静默返回空串 → 0 行）。
+// 多 token 裸路径片段（`读取文件(write_test.txt)`）行为完全不变。
+设 rf_single_id = 0;
+如果(cur_type() == TOK_IDENT && pos + 1 < tokens.长度()){
+设 rf_nk = tokens.获取(pos + 1);
+如果(rf_nk.type == TOK_RPAREN){ rf_single_id = 1; };
+};
+如果(rf_single_id == 1){
+n.rf_path_expr = parse_expr();
+}否则{
 创建 StringBuffer:sb_path;
 设 prev_rf_tok = "";
 循环(cur_type() != TOK_RPAREN && cur_type() != TOK_EOF){
@@ -1241,6 +1339,7 @@ prev_rf_tok = cur_text();
 advance();
 };
 n.rf_path = sb_path.构建();
+};
 expect(TOK_RPAREN, ")");
 n.rf_body = parse_block();
 accept(TOK_SEMI);
@@ -1340,6 +1439,9 @@ accept(TOK_SEMI);
 返回值 n;
 };
 如果(t == TOK_LISTEN){
+如果(g_aui3_mode == 1){
+报错("[语义错误] 旧 API 监听(...) 已移除：V3 不向下兼容；控件交互请用 当.点击/当.输入/当.变化 等 AUI3 事件");
+};
 advance();
 expect(TOK_LPAREN, "(");
 如果(is_name_token(cur_type()) == 1 && cur_text() == "事件" && peek_type() == TOK_COLON){
@@ -1384,10 +1486,18 @@ accept(TOK_SEMI);
 返回值 n;
 };
 如果(t == TOK_WHEN){
+设 when_line = cur_line();
+设 when_col = cur_col();
 advance();
 expect(TOK_DOT, ".");
-创建 ASTNode:w(AST_WHEN, t.line, t.col);
+创建 ASTNode:w(AST_WHEN, when_line, when_col);
+// `选择` 是语言关键字(TOK_SELECT)；在 当. 后当事件名用。
+如果(cur_type() == TOK_SELECT){
+w.method_name = "选择";
+advance();
+}否则{
 w.method_name = expect_name("事件名");
+};
 创建 ArrayList:wparams;
 w.fn_params = wparams;
 如果(accept(TOK_LPAREN)){
@@ -1408,6 +1518,8 @@ w.lambda_func = wlf;
 返回值 w;
 };
 如果(t == TOK_LIST){
+// AUI V3：列表(...) 是控件构造；列表 名[...] / 列表 名 = ... 仍是列表声明。
+如果(lexer_peek().type == TOK_LPAREN){ 返回值 parse_expr_stmt(); };
 创建 ASTNode:n(AST_LIST_DECL, cur_line(), cur_col());
 advance();
 n.sval = expect_name("列表名");
@@ -1463,6 +1575,26 @@ accept(TOK_SEMI);
 返回值 n;
 };
 };
+如果(id_name == "重复"){
+// 次数循环独立成 `重复(次数){...}`。
+// 用**上下文关键字**（与 `执行` 同一手法）：`重复` 仍是合法标识符，
+// `"哈".重复(2)` 这个既有字符串方法、以及 `设 重复 = 0` 都不受影响；
+// 只有"语句以 重复( 开头"才当循环解析。次数在进入循环前**求值一次**，
+// 允许变量/调用/小数（走 atl_toint 转换），<=0 则零次。
+设 pkr = lexer_peek();
+如果(pkr.type == TOK_LPAREN){
+创建 ASTNode:n(AST_LOOP, cur_line(), cur_col());
+n.loop_kind = LOOP_COUNT;
+n.ensure_children();
+advance();  // 消费"重复"
+expect(TOK_LPAREN, "(");
+n.loop_count = parse_expr();
+expect(TOK_RPAREN, ")");
+n.loop_body = parse_block();
+accept(TOK_SEMI);
+返回值 n;
+};
+};
 如果(id_name == "id"){
 设 pk = lexer_peek();
 如果(pk.type == TOK_COLON){
@@ -1513,7 +1645,7 @@ accept(TOK_SEMI);
 声明 parse_select(){
 创建 ASTNode:n(AST_SELECT, cur_line(), cur_col());
 n.ensure_children();
-advance();
+advance();  // 消费"选择"
 expect(TOK_LPAREN, "(");
 n.obj = parse_expr();
 expect(TOK_RPAREN, ")");
@@ -1549,7 +1681,7 @@ advance();
 advance();
 创建 ArrayList:dv;
 设 dest_ok = 1;
-循环(1 == 1){
+循环(1 == 1){   // 恒真循环（`循环(1)` 现在也是恒真；保留 1==1 只为显式）
 如果(cur_type() == TOK_IDENT){
 dv.添加(cur().text);
 advance();
@@ -1619,7 +1751,7 @@ accept(TOK_SEMI);
 声明 parse_loop(){
 创建 ASTNode:n(AST_LOOP, cur_line(), cur_col());
 n.ensure_children();
-advance();
+advance();  // 消费"循环"
 如果(accept(TOK_LBRACE)){
 n.loop_kind = LOOP_INFINITE;
 循环(cur_type() != TOK_RBRACE && cur_type() != TOK_EOF){
@@ -1637,7 +1769,7 @@ accept(TOK_SEMI);
 };
 expect(TOK_LPAREN, "(");
 如果(check(TOK_SET)){
-advance();
+advance();  // 消费"设"
 设 vname = expect_name("循环变量");
 如果(check(TOK_COMMA)){
 advance();
@@ -1703,13 +1835,11 @@ accept(TOK_SEMI);
 返回值 n;
 };
 expect(TOK_RPAREN, ")");
-如果(lhs != 空 && lhs.type == AST_LITERAL && lhs.op == LIT_INT){
-n.loop_kind = LOOP_COUNT;
-n.loop_count = lhs;
-}否则{
+// 次数循环从 `循环(...)` 拆到 `重复(次数){...}`（见 parse_statement 的
+// 上下文关键字分支）。从今以后 `循环(<任何表达式>)` 一律是**条件循环**：
+// `循环(1)` == while(真)（C 的 while(1) 语义），不再有"循环 1 次"的特例。
 n.loop_kind = LOOP_COND;
 n.loop_cond = lhs;
-};
 n.loop_body = parse_block();
 accept(TOK_SEMI);
 返回值 n;
@@ -1719,6 +1849,12 @@ accept(TOK_SEMI);
 如果(e == 空){
 advance();
 返回值 空;
+};
+// AUI V3 帧段是语句，不是表达式：直接返回 AST_FRAME_SEG，
+// 避免被包装成 AST_EXPRSTMT 后走 gen_expr 而丢失。
+如果(e.type == AST_FRAME_SEG){
+accept(TOK_SEMI);
+返回值 e;
 };
 如果(check(TOK_COLON) && e.type == AST_NEW){
 advance();
@@ -1770,7 +1906,8 @@ s.operand = e;
 返回值 parse_coalesce();
 };
 声明 parse_coalesce(){
-
+// ?? 空合并: 左结合, 比 || 松。
+// 注意: 两侧都会求值(与 && / || 的现有实现一致), 不是短路。
 设 l = parse_or();
 循环(check(TOK_COALESCE)){
 advance();
@@ -1948,7 +2085,7 @@ n.operand = operand;
 返回值 parse_pow();
 };
 声明 parse_pow(){
-
+// ** 幂: 右结合(2**3**2 = 2**(3**2) = 512), 且比一元负号结合更紧(-2**2 = -(2**2) = -4, 与 Python 一致)
 设 l = parse_postfix();
 如果(check(TOK_POW)){
 advance();
@@ -1996,7 +2133,8 @@ n.is_null_safe = null_safe;
 e = n;
 };
 }又如果(check(TOK_LBRACKET) && e.type == AST_VAR && e.sval == "二进制写入" && peek_type() == TOK_INT){
-
+// 二进制写入[位宽](路径, 偏移, 数据) —— 介绍.md:362-379 的位宽语法
+// 再把 二进制写入 当变量解析, 报"未定义的标识符")。
 advance();
 设 bw = cur_ival();
 advance();
@@ -2059,7 +2197,7 @@ n.index = idx;
 e = n;
 };
 }又如果(check(TOK_LPAREN) && e.type == AST_CALL && e.bin_width > 0){
-
+// 位宽语法的实参: 二进制写入[32](路径, 偏移, 数据) —— 填进已建好的 CALL 节点
 advance();
 循环(cur_type() != TOK_RPAREN){
 e.args.添加(parse_call_arg());
@@ -2140,7 +2278,66 @@ advance();
 返回值 parse_wait_task();
 };
 };
+// AUI V3：列表(...) 控件构造（列表 关键字与 列表声明 区分）
+如果(tt == TOK_LIST && lexer_peek().type == TOK_LPAREN){
+advance();
+创建 ASTNode:lc(AST_CALL, t.line, t.col);
+创建 ASTNode:lcv(AST_VAR, t.line, t.col);
+lcv.sval = "列表控件";
+lc.callee = lcv;
+lc.ensure_args();
+expect(TOK_LPAREN, "(");
+设 saved_np1 = no_pair;
+no_pair = 1;
+循环(cur_type() != TOK_RPAREN && cur_type() != TOK_EOF){
+lc.args.添加(parse_call_arg());
+如果(accept(TOK_COMMA) == 0){ 跳出; };
+};
+no_pair = saved_np1;
+expect(TOK_RPAREN, ")");
+返回值 lc;
+};
 如果(tt == TOK_INT){
+// AUI V3 尺寸字面量 120x40
+// 词法器把 120x40 切成 INT(120) + IDENT(x40)。这里判定“下一个 token 是
+// x/X + 纯数字”即视为尺寸字面量，产出 [120, 40] 列表字面量。
+// 注意：字符串动态接收者上不要用 s.字节(i)（运行期不存在该方法）；
+// 统一用 子字符串(i,i+1) + 比较。
+设 nxt0 = lexer_peek();
+如果(nxt0.type == TOK_IDENT){
+设 tl0 = nxt0.text.长度();
+如果(tl0 >= 2){
+设 c00 = nxt0.text.子字符串(0, 1);
+如果(c00 == "x" || c00 == "X"){
+设 dok = 1;
+设 kk0 = 1;
+循环(kk0 < tl0){
+设 chk = nxt0.text.子字符串(kk0, kk0 + 1);
+如果(str_is_digit(chk) == 0){ dok = 0; 跳出; };
+kk0 = kk0 + 1;
+};
+如果(dok == 1){
+创建 ASTNode:szn(AST_LIST_LIT, t.line, t.col);
+创建 ASTNode:szw(AST_LITERAL, t.line, t.col);
+szw.op = LIT_INT;
+szw.ival = t.ival;
+szw.sval = t.text;
+创建 ASTNode:szh(AST_LITERAL, t.line, t.col);
+szh.op = LIT_INT;
+设 shs = nxt0.text.子字符串(1, tl0);
+szh.ival = parse_dec_text(shs);
+szh.sval = shs;
+创建 ArrayList:szkids;
+szkids.添加(szw);
+szkids.添加(szh);
+szn.children = szkids;
+advance();  // 消费整数
+advance();  // 消费 xNN
+返回值 szn;
+};
+};
+};
+};
 创建 ASTNode:n(AST_LITERAL, t.line, t.col);
 n.ival = t.ival;
 n.sval = t.text;
@@ -2311,6 +2508,15 @@ expect(TOK_RPAREN, ")");
 如果(tt == TOK_IDENT){
 设 name = t.text;
 advance();
+// AUI V3：控件/布局属性块 `按钮 { ... };`（无括号）
+如果((is_control_type_name(name) == 1 || is_layout_container_name(name) == 1) && check(TOK_LBRACE)){
+创建 ASTNode:cbn(AST_CALL, t.line, t.col);
+创建 ASTNode:cbnv(AST_VAR, t.line, t.col);
+cbnv.sval = name;
+cbn.callee = cbnv;
+cbn.ensure_args();
+返回值 cbn;
+};
 如果((name == "通道" || name == "道") && check(TOK_LPAREN)){
 advance();
 创建 ASTNode:cn(AST_MODCALL, t.line, t.col);
@@ -2407,9 +2613,52 @@ n.method_name = m;
 };
 如果(check(TOK_DOT) && is_module_name(name)){
 advance();
+// AUI V3：图形.1080() / 图形.1920_1080() 分辨率预设（§4.1）
+// 词法器把 1920_1080 切成 INT(1920)+IDENT(_1080)；纯数字方法名不能做函数名，
+// 统一改写为 图形_分辨率预设("<原文>")。
+如果(name == "图形" && cur_type() == TOK_INT){
+设 itxt0 = cur_text();
+advance();
+如果(cur_type() == TOK_IDENT){
+设 sfx0 = cur_text();
+设 sok0 = 0;
+如果(sfx0.长度() >= 2){
+设 ch_s = sfx0.子字符串(0, 1);
+如果(ch_s == "_"){
+sok0 = 1;
+设 qi0 = 1;
+循环(qi0 < sfx0.长度()){
+设 ch_d = sfx0.子字符串(qi0, qi0 + 1);
+如果(str_is_digit(ch_d) == 0){ sok0 = 0; 跳出; };
+qi0 = qi0 + 1;
+};
+};
+};
+如果(sok0 == 1){ itxt0 = itxt0 + sfx0; advance(); };
+};
+expect(TOK_LPAREN, "(");
+expect(TOK_RPAREN, ")");
+创建 ASTNode:preset(AST_CALL, t.line, t.col);
+创建 ASTNode:preset_v(AST_VAR, t.line, t.col);
+preset_v.sval = "图形_分辨率预设";
+preset.callee = preset_v;
+preset.ensure_args();
+创建 ASTNode:preset_s(AST_LITERAL, t.line, t.col);
+preset_s.op = LIT_STRING;
+preset_s.sval = itxt0;
+preset.args.添加(preset_s);
+返回值 preset;
+};
 创建 StringBuffer:mbuf;
+// 帧.异步.始/终：`异步` 是保留字(TOK_ASYNC)，只在 `帧.` 后当名字段。
+// 不能全局把 TOK_ASYNC 放进 is_name_token —— 那会放开 `设 异步=...` 等关键字。
+如果(name == "帧" && cur_type() == TOK_ASYNC){
+mbuf.追加(cur_text());
+advance();
+}否则{
 mbuf.追加(cur_text());
 expect_name("方法名");
+};
 循环(check(TOK_DOT)){
 advance();
 mbuf.追加(".");
@@ -2420,18 +2669,222 @@ expect_name("方法名");
 n.mod_name = name;
 n.method_name = mbuf.构建();
 n.ensure_args();
+设 had_paren = 0;
 如果(check(TOK_LPAREN)){
+had_paren = 1;
 advance();
 设 saved_no_pair = no_pair;
 no_pair = 1;
+// §7.4 曲线：帧.终(y=x/2:11) / 帧.末(y=x/2:11)。
+// 曲线可以出现在参数列表的任意位置：这样「曲线 + 位置:」的非法组合能进入
+// AST，由动画库按 AUI3-0601 明确拒绝，而不是在这里误判成普通命名参数。
 循环(cur_type() != TOK_RPAREN){
+如果((n.method_name == "终" || n.method_name == "末") &&
+cur_type() == TOK_IDENT && cur_text() == "y" && peek_type() == TOK_ASSIGN){
+advance();
+expect(TOK_ASSIGN, "=");
+如果(cur_type() == TOK_IDENT && cur_text() == "x"){
+advance();
+}否则{
+报错("[语法错误] 曲线运动只支持 y=x/系数:速度（第" + cur_line() + "行）");
+};
+expect(TOK_SLASH, "/");
+设 cv_coef = cur_text();
+advance();
+expect(TOK_COLON, ":");
+设 cv_speed = cur_text();
+advance();
+创建 ASTNode:cv_s(AST_LITERAL, t.line, t.col);
+cv_s.op = LIT_STRING;
+cv_s.sval = "y=x/" + cv_coef + ":" + cv_speed;
+创建 ASTNode:cv_n(AST_NAMED_ARG, t.line, t.col);
+cv_n.sval = "曲线";
+cv_n.lhs = cv_s;
+n.args.添加(cv_n);
+}否则{
 n.args.添加(parse_call_arg());
+};
 如果(accept(TOK_COMMA)){ 继续; };
 如果(accept(TOK_COLON)){ 继续; };
 跳出;
 };
-no_pair = saved_no_pair;
 expect(TOK_RPAREN, ")");
+no_pair = saved_no_pair;
+};
+// AUI V3：图形.大小(80x60) 的单参尺寸对展开为两参。
+// 只对 图形.大小 做；图形.创建/图形.分辨率 仍按“尺寸列表”语义。
+如果(name == "图形" && n.method_name == "大小" && n.args.长度() == 1){
+设 pa0 = n.args.获取(0);
+如果(pa0 != 空 && pa0.type == AST_LIST_LIT && pa0.children != 空 && pa0.children.长度() == 2){
+n.args = pa0.children;
+};
+};
+// AUI V3 严格模式（V3 不向下兼容）
+// 只有链入 标准库/AUI3/入口.at 的程序才启用；V2 旧程序不受影响。
+如果(g_aui3_mode == 1){
+如果(name == "GL"){
+报错("[语义错误] 旧 API GL.* 已移除：V3 不向下兼容；后端请用 图形.GL() 描述符 + 图形.后端(...)");
+};
+如果(name == "界面"){
+报错("[语义错误] 旧 API 界面.* 已移除：V3 不向下兼容；界面请用 AUI3 的 图形/窗/控件");
+};
+如果(name == "图形" && n.method_name.包含("绘制.")){
+报错("[语义错误] 旧 API 图形.绘制.* 已移除：V3 不向下兼容；请用控件/图片/窗.填充");
+};
+};
+// AUI V3 帧.始/末/终/异步.始/终（）
+// 语法：帧.始(位置:(x,y), 透明度:0)[秒]{ 目标; ... }
+// 帧.终(位置:(x,y)){ 目标; ... }
+// 帧.末(位置:(x,y))[次数]{ ... }
+如果(name == "帧"){
+设 fk0 = n.method_name;
+如果(fk0 == "始" || fk0 == "末" || fk0 == "终" ||
+fk0 == "异步.始" || fk0 == "异步.终"){
+创建 ASTNode:fsn(AST_FRAME_SEG, t.line, t.col);
+fsn.frame_kind = fk0;
+fsn.frame_args = n.args;
+fsn.frame_count = 空;
+fsn.then_block = 空;
+如果(check(TOK_LBRACKET)){
+advance();
+fsn.frame_count = parse_expr();
+expect(TOK_RBRACKET, "]");
+};
+如果(check(TOK_LBRACE)){
+fsn.then_block = parse_block();
+};
+返回值 fsn;
+};
+};
+// AUI V3：控件命名空间重写（§6.2）
+// 按钮.a(...) → 控件_实例("按钮","a",...)   （a 小写 = 实例）
+// 按钮.R(...) → 控件_模板("按钮","R",...)   （R 大写 = 模板）
+// 按钮.R;     → 控件_引用("按钮","R")       （无括号 = 引用已实例化）
+// 按钮.圆角(40) → 控件_属性("圆角",40)      （非 x/y 的普通方法 = 属性）
+如果(is_control_type_name(name) == 1){
+设 cm0 = n.method_name;
+// had_paren==0                 → 控件_引用（实例/模板引用，名字可中文）
+// had_paren==1 && 后面有 { }    → 控件_实例（首字母大写 ASCII 才是 控件_模板）
+// 其余                          → 控件_属性（圆角/色/x/y/...）
+// 原实现只认纯 ASCII 名，`按钮.确定(...){}`/`输入框.框(...){}` 会落到属性分支，
+// 块不被消费 → 顶层出现 AST_BLOCK，101/108 编译失败。
+设 ctl_fn0 = "";
+如果(had_paren == 0){
+ctl_fn0 = "控件_引用";
+}又如果(check(TOK_LBRACE)){
+ctl_fn0 = "控件_实例";
+如果(cg_ascii_letters(cm0) == 1 && cg_first_upper(cm0) == 1){ ctl_fn0 = "控件_模板"; };
+}否则{
+ctl_fn0 = "控件_属性";
+};
+如果(ctl_fn0 != "控件_属性"){
+// v1.1：模板定义带命名默认值时，打包成 [名,值,...] 交给 控件_模板_命名；
+// 位置模板（v1.0）继续走 控件_模板，避免改变旧语义。
+设 有命名实参 = 0;
+设 有位置实参 = 0;
+如果(ctl_fn0 == "控件_模板"){
+设 ni0 = 0;
+循环(ni0 < n.args.长度()){
+设 aa0 = n.args.获取(ni0);
+如果(aa0 != 空 && aa0.type == AST_NAMED_ARG){ 有命名实参 = 1; }否则{ 有位置实参 = 1; };
+ni0 = ni0 + 1;
+};
+};
+如果(ctl_fn0 == "控件_模板" && 有命名实参 == 1){
+如果(有位置实参 == 1){
+报错("[语义错误] 模板形式参数不能与位置参数混用(AUI3-0404)");
+};
+创建 ASTNode:ccn2(AST_CALL, t.line, t.col);
+创建 ASTNode:ccv2(AST_VAR, t.line, t.col);
+ccv2.sval = "控件_模板_命名";
+ccn2.callee = ccv2;
+ccn2.ensure_args();
+创建 ASTNode:cc_t2(AST_LITERAL, t.line, t.col);
+cc_t2.op = LIT_STRING;
+cc_t2.sval = name;
+ccn2.args.添加(cc_t2);
+创建 ASTNode:cc_n2(AST_LITERAL, t.line, t.col);
+cc_n2.op = LIT_STRING;
+cc_n2.sval = cm0;
+ccn2.args.添加(cc_n2);
+创建 ASTNode:plst2(AST_LIST_LIT, t.line, t.col);
+plst2.ensure_children();
+设 pi2 = 0;
+循环(pi2 < n.args.长度()){
+设 a2 = n.args.获取(pi2);
+如果(a2 != 空 && a2.type == AST_NAMED_ARG){
+创建 ASTNode:kn2(AST_LITERAL, t.line, t.col);
+kn2.op = LIT_STRING;
+kn2.sval = a2.sval;
+plst2.children.添加(kn2);
+plst2.children.添加(a2.lhs);
+};
+pi2 = pi2 + 1;
+};
+ccn2.args.添加(plst2);
+返回值 ccn2;
+};
+创建 ASTNode:ccn(AST_CALL, t.line, t.col);
+创建 ASTNode:ccv(AST_VAR, t.line, t.col);
+ccv.sval = ctl_fn0;
+ccn.callee = ccv;
+ccn.ensure_args();
+创建 ASTNode:cc_t(AST_LITERAL, t.line, t.col);
+cc_t.op = LIT_STRING;
+cc_t.sval = name;
+ccn.args.添加(cc_t);
+创建 ASTNode:cc_n(AST_LITERAL, t.line, t.col);
+cc_n.op = LIT_STRING;
+cc_n.sval = cm0;
+ccn.args.添加(cc_n);
+设 ai0 = 0;
+循环(ai0 < n.args.长度()){
+ccn.args.添加(n.args.获取(ai0));
+ai0 = ai0 + 1;
+};
+返回值 ccn;
+};
+创建 ASTNode:pcn(AST_CALL, t.line, t.col);
+创建 ASTNode:pcv(AST_VAR, t.line, t.col);
+pcv.sval = "控件_属性";
+pcn.callee = pcv;
+pcn.ensure_args();
+创建 ASTNode:pc_n(AST_LITERAL, t.line, t.col);
+pc_n.op = LIT_STRING;
+pc_n.sval = cm0;
+pcn.args.添加(pc_n);
+设 pi0 = 0;
+// 属性实参必须打成一个 list 传给 控件_属性(名称, 实参)。
+// 不能把裸实参直接当变参传：text 出口不会为普通函数自动打包，
+// 控件_属性 收到标量后 实参.个数() 为 0，属性会被静默丢弃。
+创建 ASTNode:plst(AST_LIST_LIT, t.line, t.col);
+plst.ensure_children();
+循环(pi0 < n.args.长度()){
+plst.children.添加(n.args.获取(pi0));
+pi0 = pi0 + 1;
+};
+pcn.args.添加(plst);
+返回值 pcn;
+};
+// AUI V3：窗.闭/关/隐/显(Main.at) 的裸路径参数 → 字符串
+如果(name == "窗" && n.args.长度() == 1){
+设 wm0 = n.method_name;
+如果(wm0 == "闭" || wm0 == "关" || wm0 == "隐" || wm0 == "显"){
+// 只把 Main.at / a.b.at 这类成员链转成路径字符串；
+// 裸变量（窗.闭(B) 的 B）必须保持变量值，绝不能按变量名转字符串。
+设 wa0 = n.args.获取(0);
+如果(wa0 != 空 && wa0.type == AST_MEMBER){
+设 wp0 = path_from_member(wa0);
+如果(wp0 != 空){
+创建 ASTNode:wps(AST_LITERAL, t.line, t.col);
+wps.op = LIT_STRING;
+wps.sval = wp0;
+创建 ArrayList:wna;
+wna.添加(wps);
+n.args = wna;
+};
+};
+};
 };
 设 mname = n.method_name;
 设 mlen = mname.长度();
@@ -2474,7 +2927,11 @@ n.args.添加(parse_call_arg());
 };
 }又如果(cur_type() != TOK_RPAREN && cur_type() != TOK_EOF){
 设 single_ident = 0;
-
+// 那个 `name != "创建文件夹"` 排除是早先为绕开别的问题打的补丁, 后果是
+// `设 v = "AA"; 创建文件夹(v);` 只能落进下面的"路径拼接"分支, 变量**名**被当成
+// 字符串常量发射 ⇒ 磁盘上建出名为 "v" 的目录, 且返回 true(幻影成功)。
+// 现在不再排除: 单标识符一律当**变量引用**; 字符串字面量仍走上面的
+// `check(TOK_STRING)` 分支; 多 token(如 ("C:", "foo")) 仍走路径拼接, 行为不变。
 如果(cur_type() == TOK_IDENT && pos + 1 < tokens.长度()){
 设 nk = tokens.获取(pos + 1);
 如果(nk.type == TOK_RPAREN || nk.type == TOK_COMMA){ single_ident = 1; };
@@ -2486,7 +2943,8 @@ n.args.添加(parse_call_arg());
 如果(accept(TOK_COMMA) == 0){ 跳出; };
 };
 }否则{
-
+// 影响面: 只有 创建文件夹 走 is_file_builtin 这条分支, 其余内建不受影响。
+// 只在这一个精确形状下改成变量引用, 避免伤到"多 token 拼路径"的既有用法。
 如果(single_ident == 1 && cur_type() == TOK_IDENT){
 创建 ASTNode:vid(AST_VAR, t.line, t.col);
 vid.sval = cur_text();
@@ -2616,21 +3074,173 @@ advance();
 创建 ASTNode:ret_node(AST_INVALID, t.line, t.col);
 返回值 ret_node;
 };
+// AUI V3 : 控件/布局/命名空间识别
+// 控件类型名：构造、实例/模板、属性块共用。列表控件因 "列表" 是关键字，
+// 在 parse_statement/parse_primary 里以 列表( 特判为 "列表控件"。
+声明 is_control_type_name(name){
+如果(name == "按钮"){ 返回值 1; };
+如果(name == "标签"){ 返回值 1; };
+如果(name == "输入框"){ 返回值 1; };
+如果(name == "开关"){ 返回值 1; };
+如果(name == "图片"){ 返回值 1; };
+如果(name == "复选框"){ 返回值 1; };
+如果(name == "单选框"){ 返回值 1; };
+如果(name == "滑块"){ 返回值 1; };
+如果(name == "进度条"){ 返回值 1; };
+如果(name == "下拉框"){ 返回值 1; };
+如果(name == "菜单"){ 返回值 1; };
+如果(name == "列表控件"){ 返回值 1; };
+返回值 0;
+};
+声明 is_layout_container_name(name){
+如果(name == "行"){ 返回值 1; };
+如果(name == "列"){ 返回值 1; };
+如果(name == "网格"){ 返回值 1; };
+如果(name == "锚点"){ 返回值 1; };
+如果(name == "停靠"){ 返回值 1; };
+如果(name == "滚动"){ 返回值 1; };
+返回值 0;
+};
+// 块尾需要 __控件块结束() 的调用名（AST_CALL callee）
+声明 is_ui_ctor_name(name){
+如果(is_control_type_name(name) == 1){ 返回值 1; };
+如果(is_layout_container_name(name) == 1){ 返回值 1; };
+如果(name == "控件_实例"){ 返回值 1; };
+如果(name == "控件_模板"){ 返回值 1; };
+如果(name == "控件_模板_命名"){ 返回值 1; };
+如果(name == "控件_引用"){ 返回值 1; };
+返回值 0;
+};
+// 纯 ASCII 字母名：控件实例/模板名（R/a/b...）；x/y 是属性，特判。
+// 注意：不要用 s.字节(i)（字符串动态接收者上不存在该方法，运行期会报
+// “方法调用目标不是对象实例”）；统一用 子字符串(i,i+1) + 比较。
+声明 str_is_digit(ch){
+如果(ch == "0"){ 返回值 1; };
+如果(ch == "1"){ 返回值 1; };
+如果(ch == "2"){ 返回值 1; };
+如果(ch == "3"){ 返回值 1; };
+如果(ch == "4"){ 返回值 1; };
+如果(ch == "5"){ 返回值 1; };
+如果(ch == "6"){ 返回值 1; };
+如果(ch == "7"){ 返回值 1; };
+如果(ch == "8"){ 返回值 1; };
+如果(ch == "9"){ 返回值 1; };
+返回值 0;
+};
+声明 str_digit_val(ch){
+如果(ch == "0"){ 返回值 0; };
+如果(ch == "1"){ 返回值 1; };
+如果(ch == "2"){ 返回值 2; };
+如果(ch == "3"){ 返回值 3; };
+如果(ch == "4"){ 返回值 4; };
+如果(ch == "5"){ 返回值 5; };
+如果(ch == "6"){ 返回值 6; };
+如果(ch == "7"){ 返回值 7; };
+如果(ch == "8"){ 返回值 8; };
+如果(ch == "9"){ 返回值 9; };
+返回值 -1;
+};
+声明 str_is_alpha(ch){
+如果(ch == "a"){ 返回值 1; }; 如果(ch == "b"){ 返回值 1; };
+如果(ch == "c"){ 返回值 1; }; 如果(ch == "d"){ 返回值 1; };
+如果(ch == "e"){ 返回值 1; }; 如果(ch == "f"){ 返回值 1; };
+如果(ch == "g"){ 返回值 1; }; 如果(ch == "h"){ 返回值 1; };
+如果(ch == "i"){ 返回值 1; }; 如果(ch == "j"){ 返回值 1; };
+如果(ch == "k"){ 返回值 1; }; 如果(ch == "l"){ 返回值 1; };
+如果(ch == "m"){ 返回值 1; }; 如果(ch == "n"){ 返回值 1; };
+如果(ch == "o"){ 返回值 1; }; 如果(ch == "p"){ 返回值 1; };
+如果(ch == "q"){ 返回值 1; }; 如果(ch == "r"){ 返回值 1; };
+如果(ch == "s"){ 返回值 1; }; 如果(ch == "t"){ 返回值 1; };
+如果(ch == "u"){ 返回值 1; }; 如果(ch == "v"){ 返回值 1; };
+如果(ch == "w"){ 返回值 1; }; 如果(ch == "x"){ 返回值 1; };
+如果(ch == "y"){ 返回值 1; }; 如果(ch == "z"){ 返回值 1; };
+如果(ch == "A"){ 返回值 1; }; 如果(ch == "B"){ 返回值 1; };
+如果(ch == "C"){ 返回值 1; }; 如果(ch == "D"){ 返回值 1; };
+如果(ch == "E"){ 返回值 1; }; 如果(ch == "F"){ 返回值 1; };
+如果(ch == "G"){ 返回值 1; }; 如果(ch == "H"){ 返回值 1; };
+如果(ch == "I"){ 返回值 1; }; 如果(ch == "J"){ 返回值 1; };
+如果(ch == "K"){ 返回值 1; }; 如果(ch == "L"){ 返回值 1; };
+如果(ch == "M"){ 返回值 1; }; 如果(ch == "N"){ 返回值 1; };
+如果(ch == "O"){ 返回值 1; }; 如果(ch == "P"){ 返回值 1; };
+如果(ch == "Q"){ 返回值 1; }; 如果(ch == "R"){ 返回值 1; };
+如果(ch == "S"){ 返回值 1; }; 如果(ch == "T"){ 返回值 1; };
+如果(ch == "U"){ 返回值 1; }; 如果(ch == "V"){ 返回值 1; };
+如果(ch == "W"){ 返回值 1; }; 如果(ch == "X"){ 返回值 1; };
+如果(ch == "Y"){ 返回值 1; }; 如果(ch == "Z"){ 返回值 1; };
+返回值 0;
+};
+声明 str_is_upper(ch){
+如果(ch == "A"){ 返回值 1; }; 如果(ch == "B"){ 返回值 1; };
+如果(ch == "C"){ 返回值 1; }; 如果(ch == "D"){ 返回值 1; };
+如果(ch == "E"){ 返回值 1; }; 如果(ch == "F"){ 返回值 1; };
+如果(ch == "G"){ 返回值 1; }; 如果(ch == "H"){ 返回值 1; };
+如果(ch == "I"){ 返回值 1; }; 如果(ch == "J"){ 返回值 1; };
+如果(ch == "K"){ 返回值 1; }; 如果(ch == "L"){ 返回值 1; };
+如果(ch == "M"){ 返回值 1; }; 如果(ch == "N"){ 返回值 1; };
+如果(ch == "O"){ 返回值 1; }; 如果(ch == "P"){ 返回值 1; };
+如果(ch == "Q"){ 返回值 1; }; 如果(ch == "R"){ 返回值 1; };
+如果(ch == "S"){ 返回值 1; }; 如果(ch == "T"){ 返回值 1; };
+如果(ch == "U"){ 返回值 1; }; 如果(ch == "V"){ 返回值 1; };
+如果(ch == "W"){ 返回值 1; }; 如果(ch == "X"){ 返回值 1; };
+如果(ch == "Y"){ 返回值 1; }; 如果(ch == "Z"){ 返回值 1; };
+返回值 0;
+};
+声明 cg_ascii_letters(name){
+设 n = name.长度();
+如果(n <= 0){ 返回值 0; };
+设 i = 0;
+循环(i < n){
+设 ch = name.子字符串(i, i + 1);
+如果(str_is_alpha(ch) == 0){ 返回值 0; };
+i = i + 1;
+};
+返回值 1;
+};
+声明 cg_first_upper(name){
+如果(name.长度() <= 0){ 返回值 0; };
+设 ch = name.子字符串(0, 1);
+返回值 str_is_upper(ch);
+};
+// 十进制文本 -> 整数（尺寸字面量 "x40" 的 40）
+声明 parse_dec_text(s){
+设 v = 0;
+设 n = s.长度();
+设 i = 0;
+循环(i < n){
+设 ch = s.子字符串(i, i + 1);
+设 d = str_digit_val(ch);
+如果(d < 0){ 跳出; };
+v = v * 10 + d;
+i = i + 1;
+};
+返回值 v;
+};
+// 把 Main.at / a.b.at 这类成员链还原成路径字符串；不是路径返回 空。
+声明 path_from_member(n){
+如果(n == 空){ 返回值 空; };
+如果(n.type == AST_VAR){ 返回值 n.sval; };
+如果(n.type == AST_MEMBER){
+设 base = path_from_member(n.obj);
+如果(base == 空){ 返回值 空; };
+返回值 base + "." + n.member;
+};
+返回值 空;
+};
 声明 is_ui_ctor(node){
 如果(node == 空){ 返回值 0; };
 如果(node.type == AST_CALL && node.callee != 空 && node.callee.type == AST_VAR){
-如果(node.callee.sval == "行"){ 返回值 1; };
-如果(node.callee.sval == "列"){ 返回值 1; };
-如果(node.callee.sval == "标签"){ 返回值 1; };
-如果(node.callee.sval == "按钮"){ 返回值 1; };
-如果(node.callee.sval == "输入框"){ 返回值 1; };
+如果(is_ui_ctor_name(node.callee.sval) == 1){ 返回值 1; };
 };
 如果(node.type == AST_MODCALL && node.mod_name == "界面"){ 返回值 1; };
+// AUI V3：图形.创建 的块是窗口上下文
+如果(node.type == AST_MODCALL && node.mod_name == "图形" && node.method_name == "创建"){ 返回值 1; };
 返回值 0;
 };
 声明 is_module_name(name){
 如果(name == "网络"){ 返回值 1; };
 如果(name == "进程"){ 返回值 1; };
+如果(name == "ATG"){ 返回值 1; };
+如果(name == "子进程"){ 返回值 1; };
 如果(name == "同步"){ 返回值 1; };
 如果(name == "原子"){ 返回值 1; };
 如果(name == "内存"){ 返回值 1; };
@@ -2640,17 +3250,33 @@ advance();
 如果(name == "正则"){ 返回值 1; };
 如果(name == "字符串构建"){ 返回值 1; };
 如果(name == "字符串"){ 返回值 1; };
-如果(name == "文件"){ 返回值 1; };
-如果(name == "哈希"){ 返回值 1; };
+如果(name == "文件"){ 返回值 1; };   // 文件.遍历目录/删除/读取 等 modcall
+如果(name == "哈希"){ 返回值 1; };   // 哈希.CRC32 等摘要
 如果(name == "图形"){ 返回值 1; };
 如果(name == "图像"){ 返回值 1; };
-如果(name == "道"){ 返回值 1; };
-如果(name == "通道"){ 返回值 1; };
-如果(name == "GL"){ 返回值 1; };
-如果(name == "VK"){ 返回值 1; };
-如果(name == "输入"){ 返回值 1; };
-如果(name == "界面"){ 返回值 1; };
-如果(name == "主题"){ 返回值 1; };
+如果(name == "道"){ 返回值 1; };  // 兼容旧拼写: 道.发送/道.接收
+如果(name == "通道"){ 返回值 1; };  // 通道: 通道.发送/通道.接收 (通道() 走 parse_primary 特判)
+如果(name == "GL"){ 返回值 1; };    // GPU 渲染后端: OpenGL 支持层
+如果(name == "VK"){ 返回值 1; };    // GPU 渲染后端: Vulkan 支持层
+如果(name == "输入"){ 返回值 1; };  // 输入状态查询: 输入.* modcall
+如果(name == "界面"){ 返回值 1; };  // 控件层: 界面.* 命名空间
+如果(name == "主题"){ 返回值 1; };  // 主题: 主题.* 颜色引用
+// AUI V3 命名空间
+如果(name == "窗"){ 返回值 1; };     // 窗.启/闭/关/隐/显/填充/清屏/查找/透明
+如果(name == "加"){ 返回值 1; };     // 加.图片
+如果(name == "获取"){ 返回值 1; };   // 获取.ID/父ID
+如果(name == "帧"){ 返回值 1; };     // 帧.始/末/终/异步.*
+如果(name == "按钮"){ 返回值 1; };   // 按钮.a / 按钮.R / 按钮.圆角
+如果(name == "标签"){ 返回值 1; };
+如果(name == "输入框"){ 返回值 1; };
+如果(name == "开关"){ 返回值 1; };
+如果(name == "图片"){ 返回值 1; };
+如果(name == "复选框"){ 返回值 1; };
+如果(name == "单选框"){ 返回值 1; };
+如果(name == "滑块"){ 返回值 1; };
+如果(name == "进度条"){ 返回值 1; };
+如果(name == "下拉框"){ 返回值 1; };
+如果(name == "菜单"){ 返回值 1; };
 返回值 0;
 };
 声明 is_file_builtin(name){
@@ -2732,7 +3358,7 @@ sb.追加(cur);
 node = raw_node;
 设 pad = "";
 循环(indent > 0){
-pad = pad + "  ";
+pad = pad + " ";
 indent = indent - 1;
 };
 如果(node == 空){
@@ -2766,7 +3392,7 @@ ast_dump(node.rhs, indent + 1);
 打印(info + " exist=" + node.is_exist);
 设 i = 0;
 循环(i < node.var_names.长度()){
-打印(pad + "  var: " + node.var_names.获取(i));
+打印(pad + " var: " + node.var_names.获取(i));
 设 init = node.var_inits.获取(i);
 如果(init != 空){ ast_dump(init, indent + 2); };
 i = i + 1;
@@ -2775,12 +3401,12 @@ i = i + 1;
 };
 如果(node.type == AST_IF){
 打印(info);
-打印(pad + "  cond:");
+打印(pad + " cond:");
 ast_dump(node.cond, indent + 2);
-打印(pad + "  then:");
+打印(pad + " then:");
 ast_dump(node.then_block, indent + 2);
 如果(node.else_block != 空){
-打印(pad + "  else:");
+打印(pad + " else:");
 ast_dump(node.else_block, indent + 2);
 };
 返回值 0;
@@ -2810,7 +3436,7 @@ i = i + 1;
 如果(node.type == AST_CALL || node.type == AST_METHODCALL){
 打印(info);
 如果(node.callee != 空){ ast_dump(node.callee, indent + 1); };
-如果(node.method_name != 空){ 打印(pad + "  ." + node.method_name); };
+如果(node.method_name != 空){ 打印(pad + " ." + node.method_name); };
 如果(node.args != 空){
 设 i = 0;
 循环(i < node.args.长度()){
@@ -2838,7 +3464,7 @@ i = i + 1;
 };
 如果(node.type == AST_CLASS){
 打印(info + " " + node.cls_name);
-如果(node.cls_parent != 空){ 打印(pad + "  extends " + node.cls_parent); };
+如果(node.cls_parent != 空){ 打印(pad + " extends " + node.cls_parent); };
 如果(node.cls_members != 空){
 设 i = 0;
 循环(i < node.cls_members.长度()){

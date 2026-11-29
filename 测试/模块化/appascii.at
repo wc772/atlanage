@@ -1,0 +1,6 @@
+模块 appascii;
+
+引用.模块导入("libascii.at");
+
+打印("ASCII_RESULT=" + libascii.add1(41));
+打印("ASCII_SEVEN=" + libascii.seven());

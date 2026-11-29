@@ -1,0 +1,52 @@
+// Phase 2 调用侧 ABI：系统.调用C
+声明 近似(a, b){
+    设 d = a - b;
+    如果(d < 0){ d = 0 - d; };
+    返回值 d < 0.000001;
+};
+
+声明 运行FFI(){
+    // f64 -> f64
+    设 sinfn = 系统.取函数(系统.加载库("msvcrt.dll"), "sin");
+    设 sv = 系统.调用C(sinfn, "f64->f64", 1.5707963267948966);
+    打印("sin=" + sv);
+    如果(近似(sv, 1.0) == 假){ 返回值 10; };
+
+    // f64,f64 -> f64
+    设 fmodfn = 系统.取函数(系统.加载库("msvcrt.dll"), "fmod");
+    设 fv = 系统.调用C(fmodfn, "f64,f64->f64", 7.5, 2.0);
+    打印("fmod=" + fv);
+    如果(近似(fv, 1.5) == 假){ 返回值 11; };
+
+    // s -> i32
+    设 lenfn = 系统.取函数(系统.加载库("kernel32.dll"), "lstrlenA");
+    设 lv = 系统.调用C(lenfn, "s->i32", "hello");
+    打印("len=" + lv);
+    如果(lv != 5){ 返回值 12; };
+
+    // 7 参数：CreateFileA + CloseHandle
+    // 先自建被测文件：原夹具假定工作目录里已有 _tiny.at，缺失时 handle=-1 → 返回 13
+    设 预建 = 文件.创建("_tiny.at");
+    关闭文件(预建);
+    设 cf = 系统.取函数(系统.加载库("kernel32.dll"), "CreateFileA");
+    设 h = 系统.调用C(cf, "s,u32,u32,p,u32,u32,p->p",
+        "_tiny.at", 2147483648, 1, 0, 3, 128, 0);
+    打印("handle=" + h);
+    如果(h <= 0){ 返回值 13; };
+    设 cl = 系统.取函数(系统.加载库("kernel32.dll"), "CloseHandle");
+    设 cr = 系统.调用C(cl, "p->i32", h);
+    如果(cr == 0){ 返回值 14; };
+
+    // 变参：sprintf(buf, "%.1f", 2.5)，f64 变参需 XMM+GPR 双写
+    设 buf = 内存.分配(64);
+    设 sprintf = 系统.取函数(系统.加载库("msvcrt.dll"), "sprintf");
+    设 sn = 系统.调用C(sprintf, "p,s,...,f64->i32", buf, "%.1f", 2.5);
+    设 out = 字符串.从内存(buf, 3);
+    打印("sprintf=" + out);
+    如果(out != "2.5"){ 返回值 15; };
+
+    返回值 0;
+};
+
+设 rc = 运行FFI();
+打印("FFI_RC=" + rc);

@@ -1,0 +1,36 @@
+// Phase 2d: DLL 导出侧变参表（签名里的 ... 后跟尾部参数类型）
+导出("ATVarSum3", 签名="i64,...,i64,i64,i64->i64") 声明 var_sum3(first, rest...){
+    设 sum = first;
+    设 i = 0;
+    循环(i < rest.长度()){
+        sum = sum + rest.获取(i);
+        i = i + 1;
+    };
+    返回值 sum;
+};
+
+导出("ATVarSum6", 签名="i64,...,i64,i64,i64,i64,i64->i64") 声明 var_sum6(first, rest...){
+    设 sum = first;
+    设 i = 0;
+    循环(i < rest.长度()){
+        sum = sum + rest.获取(i);
+        i = i + 1;
+    };
+    返回值 sum;
+};
+
+导出("ATVarDouble3", 签名="f64,...,f64,f64->f64") 声明 var_double3(first, rest...){
+    设 sum = first;
+    设 i = 0;
+    循环(i < rest.长度()){
+        sum = sum + rest.获取(i);
+        i = i + 1;
+    };
+    返回值 sum;
+};
+
+导出("ATVarFloatInt", 签名="f64,...,f64,i64->f64") 声明 var_float_int(first, rest...){
+    返回值 first + rest.获取(0) + rest.获取(1);
+};
+
+打印("at-dll-vararg-loaded");

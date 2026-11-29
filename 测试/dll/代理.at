@@ -1,0 +1,6 @@
+// Phase 2 自动代理：只覆盖 ATAdd，其余由 -proxy 自动转发。
+导出("ATAdd", 签名="i64,i64->i64") 声明 加一百(a, b){
+    返回值 a + b + 100;
+};
+
+打印("at-dll-proxy-loaded");

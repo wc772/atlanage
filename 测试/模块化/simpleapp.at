@@ -1,0 +1,6 @@
+模块 简单应用;
+
+引用.模块导入("simplelib.at");
+
+打印("SIMPLE_RESULT=" + 简单库.加一(41));
+打印("SIMPLE_SEVEN=" + 简单库.七());

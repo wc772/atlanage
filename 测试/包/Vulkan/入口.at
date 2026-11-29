@@ -1,10 +1,26 @@
+// Vulkan 支持包入口
+// 包名 Vulkan: 引用.包导入("Vulkan") 后使用 Vulkan.xxx
+// 后端: vulkan-1.dll 动态加载; u64 句柄模型(实例/设备=裸整数); 结构体在语言层构建
+// 能力(方案 12 参 FFI thunk / 原始返回值(结果写回参数块) / 结构体构建工具
+// 引用.包导入("Vulkan");
+// Vulkan.载入();
+// 设 实例 = Vulkan.创建实例("我的应用");
+// 设 设备数 = Vulkan.物理设备数量(实例);
+// 打印(Vulkan.物理设备名称(实例, 0));
+// Vulkan.销毁实例(实例);
+// 底层直通: 直接使用 VK.调用 / VK.调用原始 / VK.调用地址 / VK.加载函数 等 modcall
+// (实例级/设备级入口务必用 VK.加载函数(句柄, 名称) 解析, 再 VK.调用地址 调用)
+
+// VK 常量
 设 VK_SUCCESS = 0;
-设 VK_版本_1_0 = 4194304;
+设 VK_版本_1_0 = 4194304;      // VK_MAKE_VERSION(1,0,0)
 设 VK_结构_应用信息 = 0;
 设 VK_结构_实例创建信息 = 1;
 
+// 包内全局: 最近一次 Vulkan 调用的 VkResult
 设 错误码 存在;
 
+// 加载与版本
 声明 载入(){
     设 r = VK.载入();
     如果(r == 1){ 错误码 = 0; }否则{ 错误码 = -1; };
@@ -14,6 +30,7 @@
     返回值 VK.版本();
 };
 
+// 结构体构建工具(方案 结构(大小) = 分配 + 清零
 声明 结构(大小){
     设 p = 内存.分配(大小);
     VK.内存.清零(p, 大小);
@@ -35,10 +52,13 @@
     返回值 VK.内存.写字符串(指针, 偏移, 字符串);
 };
 
+// VkApplicationInfo 构建
+// 布局: sType@0(4) pNext@8(8) pApplicationName@16(8) applicationVersion@24(4)
+// pEngineName@32(8) engineVersion@40(4) apiVersion@44(4) 总 48
 声明 应用信息(应用名){
     设 ai = 结构(48);
     写(ai, 0, VK_结构_应用信息, 4);
-
+    // pApplicationName 存指针: 字符串放独立缓冲, 字段写地址
     设 名缓冲 = 结构(128);
     写字符串(名缓冲, 0, 应用名);
     写(ai, 16, 名缓冲, 8);
@@ -49,6 +69,9 @@
     返回值 ai;
 };
 
+// VkInstanceCreateInfo 构建
+// 布局: sType@0 pNext@8 flags@16 pApplicationInfo@24 enabledLayerCount@32
+// ppEnabledLayerNames@40 enabledExtensionCount@48 ppEnabledExtensionNames@56 总 64
 声明 实例创建信息(应用信息指针){
     设 ci = 结构(64);
     写(ci, 0, VK_结构_实例创建信息, 4);
@@ -56,12 +79,13 @@
     返回值 ci;
 };
 
+// 实例生命周期
 声明 创建实例(应用名){
     设 ai = 应用信息(应用名);
     设 ci = 实例创建信息(ai);
     设 结果槽 = 内存.分配(8);
     设 实例槽 = 内存.分配(8);
-
+    // vkCreateInstance(pCreateInfo=ci, pAllocator=0, pInstance=实例槽)
     设 r = VK.调用原始("vkCreateInstance", 结果槽, ci, 0, 实例槽);
     错误码 = r;
     如果(r != VK_SUCCESS){
@@ -71,18 +95,20 @@
     返回值 实例;
 };
 声明 销毁实例(实例){
-
+    // 实例级入口必须用 GIPA(实例, 名称) 解析(全局 GIPA(NULL) 对实例级命令返回 0)
     设 fn = VK.加载函数(实例, "vkDestroyInstance");
     设 r = VK.调用地址(fn, 实例, 0);
     错误码 = r;
     返回值 r;
 };
 
+// 物理设备
+// 设备句柄缓冲缓存(包内全局: 内存地址 + 数量)
 设 设备缓冲 存在;
 设 设备数量 存在;
 
 声明 物理设备数量(实例){
-
+    // 实例级入口: 先经 VK.加载函数(实例, 名称) 解析, 再用 VK.调用地址 调用
     设 fn = VK.加载函数(实例, "vkEnumeratePhysicalDevices");
     如果(fn == 0){ 错误码 = -1; 返回值 0; };
     设 计数槽 = 内存.分配(4);
@@ -91,7 +117,7 @@
     如果(r != VK_SUCCESS){ 返回值 0; };
     设 数量 = 读(计数槽, 0, 4);
     如果(数量 <= 0){ 返回值 0; };
-
+    // 第二次调用取句柄(裸 u64 列表)
     设 缓冲 = 内存.分配(数量 * 8);
     设 r2 = VK.调用地址(fn, 实例, 计数槽, 缓冲);
     错误码 = r2;
@@ -105,8 +131,8 @@
         返回值 "";
     };
     设 设备 = 读(设备缓冲, 索引 * 8, 8);
-    设 属性 = 结构(2048);
-
+    设 属性 = 结构(2048);   // VkPhysicalDeviceProperties(名称在偏移 20, 256 字节)
+    // vkGetPhysicalDeviceProperties 返回 void, 直接填充属性结构, 无需检查返回值
     设 fn = VK.加载函数(实例, "vkGetPhysicalDeviceProperties");
     VK.调用地址(fn, 设备, 属性);
     错误码 = 0;

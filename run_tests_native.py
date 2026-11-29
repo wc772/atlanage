@@ -1,5 +1,27 @@
-#!/usr/bin/env python3
+﻿# !/usr/bin/env python3
+# coding: utf-8
+"""测试/ 原生门禁 —— 纯 AT 内置链(AT-V2.exe: 编译 -> -obj -> -link -> 运行), 不依赖 gcc/nasm
 
+为什么不用 _run_suite.py 的判定:
+  1. **负向契约**: 7 个用例本来就该编译失败(见 run_tests_atv1.ps1 的 $expectedCompileErr),
+     老跑法把它们一律记成"编译失败", 通过数被低估;
+  2. **附加 obj**: 图形/GL 用例必须链 `atl_gl.obj`(AUI 冻结后自举链不再带图形 obj)。
+     只链 atl_rt.obj 时, 缺定义的 extern 会被链接器按名字猜进 kernel32 导入表
+     → 产物 0xC0000139(STATUS_ENTRYPOINT_NOT_FOUND) 启动即死、零输出;
+  3. **参数**: 21_类型转换与参数 的门禁用法是带参运行(`hello 42`);
+  4. **输出断言**: 用例头 `// 期望:` 的每一行都必须出现在 stdout —— 老跑法只看退出码,
+     31_模块导入 曾"全空假绿";
+  5. **冻结/手工用例单列**: AUI_FROZEN.md 的冻结名单与 `_` 开头的手工脚本不计入门禁分子。
+
+产物: _T2/_汇总.md(人读) / _T2/_结果.tsv(机器读) / _T2/_日志/<名>.{cerr,aerr,lerr,out,rerr}
+      _T2/_失败归因.md(每个失败一行根因, 直接抓编译器 stderr 的""诊断)
+
+用法:
+  python run_tests_native.py
+  python run_tests_native.py --manual       # 连 `_` 开头的手工用例一起跑(会开窗/等人工)
+  python run_tests_native.py 77 12 07       # 只跑名字里含这些片段的用例(点名即执行, 含手工)
+  python run_tests_native.py --list         # 只打印用例分类(不执行)
+"""
 import collections
 import concurrent.futures
 import io
@@ -14,13 +36,14 @@ sys.stdout.reconfigure(encoding="utf-8")
 ROOT = os.path.dirname(os.path.abspath(__file__))
 TD = os.path.join(ROOT, "测试")
 CC = os.path.join(ROOT, "AT-V2.exe")
-OUT = os.path.join(ROOT, "测试产物")
+OUT = os.path.join(ROOT, "_T2")
 LOG = os.path.join(OUT, "_日志")
 
 T_COMPILE, T_ASM, T_LINK = 600, 600, 600
-T_RUN = 30
-STDIN_FEED = None
+T_RUN = 30          # 默认运行上限(秒)
+STDIN_FEED = None   # main() 里初始化: 喂给用例的标准输入文件
 
+# 负向契约: 用例名 -> 编译失败时 stderr 必须含的关键字(源: run_tests_atv1.ps1)
 NEGATIVE = {
     "68_包管理_缺包":            "包不存在",
     "68_包管理_清单错误":         "缺少 入口",
@@ -31,23 +54,27 @@ NEGATIVE = {
     "72_嵌套包_私有":            "不能跨包访问",
 }
 
-FROZEN = {
-    "36_v1代码生成器", "37_v1_运行时接口",
-}
+FROZEN = set()
 
+# 需人工交互(弹 GUI 输入框/模态框, 自动化下必然等到超时)
+# 喂 stdin 也无效(它等的是窗口里的一次点击)。
 INTERACTIVE = {
-    "15_模块导入", "17_监听与games", "20_输入与输出",
+    "15_模块导入", "17_监听与games", "20_输入与输出", "26_显示弹窗",
 }
 
 ARGS = {"21_类型转换与参数": ["hello", "42"]}
-RUN_TIMEOUT = {"19_时间与等待": 150}
+RUN_TIMEOUT = {"19_时间与等待": 150}       # 用例内等待合计约 69 秒
 
 ENV_SPECIFIC = re.compile(r"_atl_build\.exe")
 
-ATP_TMP_GLOBS = ["测试/_69atp_tmp", "测试/_70atp_tmp", "测试/_71atp_tmp", "测试/_72atp_tmp", "测试/_73atp_tmp",
+# atp/包工具用例的工作目录: 残留会让"安装循环防护"跳过已装包 → 期望行缺失。
+# (run_tests_atv1.ps1:30-31 有同样的清理; 不清理就是假失败)
+ATP_TMP_GLOBS = ["_69atp_tmp", "_70atp_tmp", "_71atp_tmp", "_72atp_tmp", "_73atp_tmp",
                  "测试/包/索引.at", "包.lock"]
 
+# 附加 obj: 源码特征 -> 需要的 obj
 EXTRA_OBJ_RULES = [
+    (re.compile(r"AUI3|__a3_|atl_a3_"), "atl_aui3.obj"),
     (re.compile(r"\bGL\."), "atl_gl.obj"),
     (re.compile(r"\bVK\."), "atl_vk.obj"),
     (re.compile(r"图形\."), "atl_ui.obj"),
@@ -57,6 +84,9 @@ EXTRA_OBJ_RULES = [
 
 EXPECT_RE = re.compile(r"^\s*(?://\s*期望:|#期望:)\s*(.*)$")
 
+# 并行保护: 这些用例共享仓库里的固定路径(`包.lock` / `测试/包/索引.at`),
+# 并发跑会互相踩 → 单独串行。
+# (其余用例的 产物/日志 全部按用例名隔离, 见 OUT/LOG 的命名规则。)
 SERIAL_CASES = re.compile(r"^(68|69|70|71|72|73)_")
 
 def expected_lines(path):
@@ -77,33 +107,65 @@ def extra_objs(src_text):
         need.append("atl_lib.obj")
     return need
 
-def sh(cmd, cwd, timeout, out_path, err_path, stdin_path=None):
+def _kill_tree(pid):
+    """超时后强杀整棵进程树。
 
+    GUI 用例超时后，subprocess 的 kill 只终止直接子进程；派生进程仍活着并继承
+    控制台/stdout 句柄，调用方的管道不关闭，看起来像卡住。taskkill /F /T 按 PID
+    杀整棵树，再按 PID 等到真正消失。
+    """
+    try:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=20)
+    except Exception:
+        pass
+
+def sh(cmd, cwd, timeout, out_path, err_path, stdin_path=None):
+    """跑一条命令: stdout -> out_path, stderr -> err_path。返回 (rc, 秒)。
+
+    编译器的汇编走 stdout、诊断走 stderr, 两者绝不能合并(合并会污染汇编流)。
+    stdin_path: 需要喂标准输入的用例(输入/系统.调用 等)用它; 其余给 DEVNULL。
+    (run_tests_atv1.ps1:158-162 也是这么喂 hello/world/42 的 —— 不喂就会卡在读输入。)
+    """
     t0 = time.time()
     with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
         fin = open(stdin_path, "rb") if stdin_path else subprocess.DEVNULL
+        p = None
         try:
-            p = subprocess.run(cmd, cwd=cwd, stdout=fo, stderr=fe,
-                               stdin=fin, timeout=timeout)
-            rc = p.returncode
-        except subprocess.TimeoutExpired:
-            rc = -999
+            p = subprocess.Popen(cmd, cwd=cwd, stdout=fo, stderr=fe, stdin=fin)
+            try:
+                p.wait(timeout=timeout)
+                rc = p.returncode
+            except subprocess.TimeoutExpired:
+                rc = -999
+                _kill_tree(p.pid)
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+                try:
+                    p.wait(timeout=15)
+                except Exception:
+                    pass
         finally:
             if stdin_path:
                 fin.close()
     return rc, time.time() - t0
 
 def diag(err_path):
-
+    """抓 stderr 里最后两条诊断行。"""
     if not os.path.exists(err_path):
         return ""
     txt = io.open(err_path, encoding="utf-8", errors="replace").read()
-    hits = [l.strip() for l in txt.splitlines() if "杂鱼" in l]
+    hits = [l.strip() for l in txt.splitlines() if "错误" in l]
     return " | ".join(hits[-2:]) if hits else ""
 
 def main(argv):
     argv = list(argv)
-
+    # --jobs N: 并行度（默认 = min(8, CPU 核数)）。每个用例是独立的
+    # `编译 -> -obj -> -link -> 运行` 流水线，产物/日志按用例名隔离，
+    # 因此可以并发；包管理/atp 族共享仓库固定路径，见 SERIAL_CASES。
     jobs = max(1, min(8, os.cpu_count() or 4))
     if "--jobs" in argv:
         i = argv.index("--jobs")
@@ -112,7 +174,6 @@ def main(argv):
             del argv[i:i + 2]
     only = [a for a in argv if not a.startswith("--")]
     os.makedirs(LOG, exist_ok=True)
-
     global STDIN_FEED
     STDIN_FEED = os.path.join(LOG, "_stdin.txt")
     with io.open(STDIN_FEED, "w", encoding="utf-8", newline="\n") as fp:
@@ -125,23 +186,27 @@ def main(argv):
                 shutil.rmtree(p, ignore_errors=True)
             elif os.path.exists(p):
                 os.remove(p)
-    cases = sorted(f for f in os.listdir(TD) if f.endswith(".at") and f[0].isdigit())
+    all_cases = sorted(f for f in os.listdir(TD) if f.endswith(".at"))
     if only:
-        cases = [f for f in cases if any(o in f for o in only)]
+        all_cases = [f for f in all_cases if any(o in f for o in only)]
+    want_manual = ("--manual" in argv) or bool(only)
+    manual_skipped = [] if want_manual else [f for f in all_cases if f.startswith("_")]
+    cases = [f for f in all_cases if f not in manual_skipped]
 
-    print("AT 原生门禁   编译器: %s (%d B)" % (os.path.basename(CC), os.path.getsize(CC)))
-    print("用例 %d 个 (含手工/冻结)  附加 obj 规则: %s"
+    print("AT 原生门禁 编译器: %s (%d B)" % (os.path.basename(CC), os.path.getsize(CC)))
+    print("用例 %d 个 (含手工/冻结) 附加 obj 规则: %s"
           % (len(cases), ", ".join(o for _, o in EXTRA_OBJ_RULES)))
     print("=" * 92)
     if "--list" in argv:
-        for f in cases:
+        for f in all_cases:
             b = os.path.splitext(f)[0]
             tag = ("负向" if b in NEGATIVE else
                    "冻结" if b in FROZEN else
                    "手工" if f.startswith("_") else "门禁")
-            print("   %-6s %s" % (tag, f))
+            print(" %-6s %s" % (tag, f))
         return 0
 
+    # 用例执行体: 串行/并行共用; 自己不打字, 返回 (r, mark, msg)
     def run_case(f):
         base = os.path.splitext(f)[0]
         src = os.path.join(TD, f)
@@ -175,7 +240,7 @@ def main(argv):
                 r["判定"] = "冻结(不计)" if base in FROZEN else "编译失败"
             r["备注"] = dtxt[-220:]
             neg = ("负向" in r["判定"]) or ("冻结" in r["判定"])
-            return r, ("--" if neg else "!!  "), ("" if neg else r["备注"][:80])
+            return r, ("--" if neg else "!! "), ("" if neg else r["备注"][:80])
 
         rc, _ = sh([CC, "-obj", asm, "-out=" + obj], TD, T_ASM,
                    os.path.join(LOG, base + ".aout"), os.path.join(LOG, base + ".aerr"))
@@ -184,10 +249,10 @@ def main(argv):
         if rc != 0 or r["obj字节"] == 0:
             r["判定"] = "汇编失败"
             r["备注"] = diag(os.path.join(LOG, base + ".aerr"))[-220:]
-            return r, "!!  ", r["备注"][:80]
+            return r, "!! ", r["备注"][:80]
 
         missing = [o for o in need_obj if not os.path.exists(os.path.join(ROOT, o))]
-
+        # 附加 obj 必须给绝对路径: 子进程 cwd 是 测试/, 相对名会解析不到
         cmd = ([CC, "-link", obj] + [os.path.join(ROOT, o) for o in need_obj if o not in missing]
                + ["-out=" + exe])
         rc, _ = sh(cmd, TD, T_LINK, os.path.join(LOG, base + ".lout"),
@@ -199,7 +264,7 @@ def main(argv):
             r["备注"] = diag(os.path.join(LOG, base + ".lerr"))[-260:]
             if missing:
                 r["备注"] = ("缺少附加 obj %s; " % ",".join(missing)) + r["备注"]
-            return r, "!!  ", r["备注"][:90]
+            return r, "!! ", r["备注"][:90]
 
         tmo = RUN_TIMEOUT.get(base, T_RUN)
         rc, _ = sh([exe] + ARGS.get(base, []), TD, tmo,
@@ -207,7 +272,8 @@ def main(argv):
                    STDIN_FEED)
         r["运行"] = rc
         if rc == -999 and base not in INTERACTIVE:
-
+            # 偶发重试一次(对齐 _verify_all.sh 的 FLAKY_RETRY):
+            # 例: 15_模块导入 里 系统.调用(MessageBoxA,...) 的模态框偶尔自行返回, 单跑必过。
             rc, _ = sh([exe] + ARGS.get(base, []), TD, tmo,
                        os.path.join(LOG, base + ".out"), os.path.join(LOG, base + ".rerr"),
                        STDIN_FEED)
@@ -239,9 +305,10 @@ def main(argv):
             if r.get("重试"):
                 r["备注"] = ("首次超时, 重试通过; " + r.get("备注", "")).strip()
         gate = (f.startswith("_") is False) and (base not in FROZEN)
-        mark = "OK  " if r["判定"] == "PASS" else ("--" if not gate else "!!  ")
+        mark = "OK " if r["判定"] == "PASS" else ("--" if not gate else "!! ")
         return r, mark, ("" if r["判定"] == "PASS" else r.get("备注", "")[:80])
 
+    # 调度: 普通用例并发, 包管理/atp 族串行(共享仓库固定路径)
     order = {f: i for i, f in enumerate(cases)}
     serial = [f for f in cases if SERIAL_CASES.match(f)]
     parallel = [f for f in cases if not SERIAL_CASES.match(f)]
@@ -267,13 +334,17 @@ def main(argv):
                     r, mark, msg = fut.result()
                 except Exception as exc:
                     r = {"用例": f, "判定": "门禁自身异常: %s" % exc, "备注": ""}
-                    mark, msg = "!!  ", str(exc)[:80]
+                    mark, msg = "!! ", str(exc)[:80]
                 rows.append(r)
                 emit(f, r, mark, msg)
-    for f in serial:
+    for f in serial:                                 # 共享路径 → 一次只跑一个
         r, mark, msg = run_case(f)
         rows.append(r)
         emit(f, r, mark, msg)
+    # 手工用例（默认跳过）也要在报告里占位：不执行 ≠ 不知道它们存在
+    for f in manual_skipped:
+        rows.append({"用例": f, "判定": "跳过(手工)",
+                     "备注": "GUI/人工夹具, 默认不执行; 需要时加 --manual 或点名"})
     rows.sort(key=lambda r: order.get(r["用例"], 0))
 
     el = time.time() - t_all
@@ -292,8 +363,8 @@ def main(argv):
              sum(1 for r in gate_ok if r["判定"] == "PASS"),
              sum(1 for r in gate_ok if r["判定"] == "负向契约通过"),
              len(gate_rows) - len(gate_ok)))
-    print("需人工交互 %d (不计)   冻结用例 %d (不计)   手工用例 %d (不计)"
-          % (len(interactive), len(froz), len(manual)))
+    print("需人工交互 %d (不计) 冻结用例 %d (不计) 手工用例 %d (其中默认跳过 %d, --manual 可跑)"
+          % (len(interactive), len(froz), len(manual), len(manual_skipped)))
     print("全部判定分布: %s" % dict(cnt.most_common()))
     print("总耗时 %.1f 分钟" % (el / 60))
 
@@ -306,7 +377,7 @@ def main(argv):
                                for k in keys) + "\n")
 
     with io.open(os.path.join(OUT, "_汇总.md"), "w", encoding="utf-8", newline="") as fp:
-        fp.write("# 测试/ 原生门禁结果 (AT-V2.exe, 纯自研链)\n\n")
+        fp.write("# 测试/ 原生门禁结果 (AT-V2.exe, 纯内置链)\n\n")
         fp.write("- 编译器: `AT-V2.exe` (%d B)\n" % os.path.getsize(CC))
         fp.write("- 流程: 编译 -> `-obj` -> `-link`(+附加 obj) -> 运行 -> 输出断言\n")
         fp.write("- 总耗时 %.1f 分钟\n\n" % (el / 60))
@@ -326,7 +397,7 @@ def main(argv):
             fp.write("| %d | %s | %s | %s |\n"
                      % (i, r["用例"], r["判定"], (r.get("备注", "") or "")[:120]
                         .replace("|", "/").replace("\n", " ")))
-        fp.write("\n> 负向契约与附加 obj 规则见 "
+        fp.write("\n> 冻结名单见 `AUI_FROZEN.md`; 负向契约与附加 obj 规则见 "
                  "`run_tests_native.py` 头部注释。\n")
 
     with io.open(os.path.join(OUT, "_失败归因.md"), "w", encoding="utf-8", newline="") as fp:
@@ -340,7 +411,7 @@ def main(argv):
             n += 1
             fp.write("- **%s** — %s\n" % (r["用例"], r["判定"]))
             if r.get("备注"):
-                fp.write("  - `%s`\n" % r["备注"][:300])
+                fp.write(" - `%s`\n" % r["备注"][:300])
         if n == 0:
             fp.write("(无)\n")
     print("\n结果写入 %s" % os.path.join(OUT, "_汇总.md"))

@@ -4,6 +4,8 @@
 设 DLL_TAIL_RESERVE = 0x100000;
 设 MACHINE_AMD64 = 0x8664;
 设 SUBSYSTEM_CUI = 3;
+设 SUBSYSTEM_GUI = 2;
+设 g_link_subsystem = SUBSYSTEM_CUI;
 设 g_link_symbols = 空;
 设 g_link_relocs = 空;
 设 g_link_modules = 空;
@@ -12,7 +14,7 @@
 设 g_link_dlls = 空;
 设 g_link_import_dlls = 空;
 设 g_link_dll_iat_start = 空;
-
+// DLL 模式（Phase 1）：由 atlv1.at 在调用 link() 前设置。
 设 g_link_dll_mode = 0;
 设 g_link_proxy_path = "";
 设 g_link_output_name = "";
@@ -98,6 +100,13 @@ i = i + 1;
 };
 返回值 s;
 };
+声明 平铺路径(原){
+    设 n = 原.长度();
+    如果(n > 4){
+        返回值 原.子字符串(0, n - 4) + ".flat.bin";
+    };
+    返回值 原 + ".flat.bin";
+};
 声明 mem_zero(buf, n){
 设 i = 0;
 循环(i < n){
@@ -147,7 +156,7 @@ name == "getsockopt" || name == "inet_ntoa"){ 返回值 "ws2_32.dll"; };
 如果(name == "BitBlt" || name == "CreateCompatibleDC" || name == "CreateDIBSection" ||
 name == "SelectObject" || name == "DeleteDC" || name == "DeleteObject" ||
 name == "CreateFontW" || name == "SetBkMode" || name == "SetTextColor" ||
-name == "TextOutW" || name == "GetTextExtentPoint32W" ||
+name == "TextOutW" || name == "GetTextExtentPoint32W" || name == "GetTextMetricsW" ||
 name == "ChoosePixelFormat" || name == "SetPixelFormat" || name == "SwapBuffers" ||
 name == "DescribePixelFormat" || name == "StretchDIBits" ||
 name == "GetDeviceCaps" || name == "CreateCompatibleBitmap"){ 返回值 "gdi32.dll"; };
@@ -163,7 +172,20 @@ name == "LoadCursorA" || name == "LoadIconA" || name == "GetDC" || name == "Rele
 name == "AdjustWindowRect" || name == "SetWindowPos" || name == "SetFocus" ||
 name == "GetKeyState" || name == "ScreenToClient" || name == "ClientToScreen"){ 返回值 "user32.dll"; };
 如果(name == "timeBeginPeriod" || name == "timeEndPeriod"){ 返回值 "winmm.dll"; };
-如果(name == "strtod" || name == "strtof"){ 返回值 "ucrtbase.dll"; };
+// UCRT 不导出 sscanf（只有 __stdio_common_vsscanf）；msvcrt 导出，直接映射。
+如果(name == "sscanf"){ 返回值 "msvcrt.dll"; };
+如果(name == "strtod" || name == "strtof" || name == "abs" ||
+name == "pow" || name == "sqrt" || name == "floor" || name == "ceil" ||
+name == "sin" || name == "cos" || name == "tan" || name == "fmod" ||
+name == "ldexp" || name == "atan2" || name == "fabs" ||
+// AUI3 SVG（nanosvg）需要的 ucrtbase 数学/字符串符号
+name == "acosf" || name == "asinf" || name == "atanf" || name == "atan2f" ||
+name == "cosf" || name == "sinf" || name == "tanf" || name == "sqrtf" ||
+name == "floorf" || name == "ceilf" || name == "roundf" || name == "fmodf" ||
+name == "powf" || name == "fabsf" || name == "qsort" ||
+name == "sscanf" || name == "strchr" || name == "strcmp" || name == "strlen" ||
+name == "strncmp" || name == "strncpy" || name == "strstr" ||
+name == "strtol" || name == "strtoll"){ 返回值 "ucrtbase.dll"; };
 	返回值 "kernel32.dll";
 };
 声明 import_iat_off(import_idx){
@@ -321,9 +343,9 @@ relocs = 创建 ArrayList;
 };
 };
 声明 parse_coff(filename){
-
 设 sz = 文件大小("" + filename);
-
+// 加固：缺失/过小的目标文件必须报错并跳过，不能把 0/垃圾长度送进
+// 返回空 module，链接器按"无符号无重定位"跳过该文件；g_error_count>0 驱动最终 rc=1。
 如果(sz < 20){
 报错("[链接错误] 目标文件无效或不存在: " + filename);
 创建 LinkModule:mod_bad;
@@ -394,7 +416,7 @@ merge = 2; base = bss_total;
 如果(bss_sz == 0){ bss_sz = raw_size; };
 bss_total = bss_total + bss_sz;
 };
-
+// 只有 .text/.data/.rdata（merge 0/1）会从文件复制 raw 数据；.bss 的 raw_ptr=0 属正常
 如果(merge >= 0 && merge <= 1 && raw_size > 0 && (raw_ptr > sz || raw_ptr + raw_size > sz)){
 报错("[链接错误] 目标文件节区数据越界: " + filename);
 创建 LinkModule:mod_bad4;
@@ -590,7 +612,7 @@ i = i + 1;
 };
 返回值 mod;
 };
-
+// DLL 导出/重定位辅助（Phase 1）
 声明 link_read_u64(addr, off){
 设 lo = read_u32(addr, off);
 设 hi = read_u32(addr, off + 4);
@@ -635,7 +657,7 @@ i = i + 1;
 循环(i < n){
 设 b = 内存.读字节(src, soff + i);
 如果(b == 33 && first == 1){
-b = 46;
+b = 46;               // 源码用 dll!Func, PE 转发串要求 dll.Func
 first = 0;
 };
 内存.写字节(dst, doff + i, b);
@@ -657,6 +679,9 @@ g_link_base_relocs.添加(rva);
 返回值 0;
 };
 声明 link(user_module, obj_files, output_exe){
+如果(g_link_subsystem != SUBSYSTEM_GUI && g_link_subsystem != SUBSYSTEM_CUI){
+g_link_subsystem = SUBSYSTEM_CUI;
+};
 创建 LinkModule:umod;
 umod = user_module;
 创建 ArrayList:files;
@@ -713,7 +738,7 @@ r2 = r2 + 1;
 };
 g_link_modules.添加(umod);
 设 nmods = g_link_modules.长度();
-内存报告("link-p1");
+调试内存报告("link-p1");
 计时报告("link-p1");
 i = 0;
 循环(i < nmods){
@@ -793,7 +818,14 @@ j = j + 1;
 i = i + 1;
 };
 设 num_imports = g_link_imports.长度();
-
+// 静默撒谎守卫
+// 上面第 653-674 行把"声明为 extern、但没有任何模块定义"的符号按名字**猜**一个 DLL
+// 塞进导入表(dll_for_import 兜底 kernel32)。猜错的后果是产物运行时以
+// 0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND 启动即死、零输出 —— AUI 冻结时
+// 就是这么丢掉编译器的。这里逐个用 GetProcAddress 复核: 解析不出来的符号一定是
+// "该链进来的 obj 没链"(如 atl_gl.obj / atl_ui.obj / atl_vk.obj), 直接报错拒绝出产物。
+// 注意: gcc 产出的 obj 带 `__imp_X` 形式的 IAT 引用(导入表里写的是剥壳后的 X,
+// 见本文件 783-786 行), 所以复核时也要先剥 `__imp_`, 否则误报。
 设 bad_imports = 0;
 创建 ArrayList:bad_names;
 设 bq = 0;
@@ -964,7 +996,8 @@ i = i + 1;
 设 data_raw_size = align_up(total_data_vsize, FILE_ALIGNMENT);
 设 data_alloc_size = data_raw_size;
 如果(g_link_dll_mode == 1){
-
+// 导出目录 + 转发字符串 + 基址重定位块都追加在 .data 尾部；
+// 先给一块固定余量，最终只按 data_raw_size 写文件。
 data_alloc_size = data_alloc_size + 0x200000;
 };
 设 data_buf = 分配(data_alloc_size);
@@ -1025,7 +1058,7 @@ write_u32(data_buf, id_off + i * 20 + 12, dll_name_rva_d);
 write_u32(data_buf, id_off + i * 20 + 16, iat_rva_d);
 i = i + 1;
 };
-内存报告("link-p15-start");
+调试内存报告("link-p15-start");
 计时报告("link-p15-start");
 设 nrelocs = g_link_relocs.长度();
 设 nrelocs_start = nrelocs;
@@ -1075,7 +1108,7 @@ j = j + 1;
 target_va = IMAGE_BASE + t_sec_rva + t_mod_base + found_off;
 };
 }否则{
-
+// ⚠ 这里是链接器最大的一处热点：每条重定位都对 g_link_imports 做一次**线性查找**。
 设 import_idx = g_link_imports.查找(reloc.sym_name);
 如果(import_idx >= 0){
 设 iname = g_link_imports.获取(import_idx);
@@ -1132,7 +1165,9 @@ target_va = IMAGE_BASE + t_sec_rva2 + t_mod_base2 + local_off;
 如果(ds.section == 2){ target_sec_rva = bss_rva; };
 target_va = IMAGE_BASE + target_sec_rva + ds.offset;
 }否则{
-错误打印("[dbg] reloc UNRESOLVED: <" + reloc.sym_name + "> sec=" + reloc.section + " off=" + reloc.offset);
+// 不静默：旧行为只打 [dbg] 继续，字段保持 0 ⇒ 运行期跳到 0（顶层异步/闭包类崩溃）。
+// 未解析重定位一律硬错误，不产出 artifact。
+抛出 "[链接错误] 重定位无法解析: <" + reloc.sym_name + ">（section=" + reloc.section + " offset=" + reloc.offset + "）—— 检查是否缺定义或缺附加 obj";
 };
 };
 };
@@ -1168,9 +1203,9 @@ write_u32(data_buf, patch_off, patch);
 };
 i = i + 1;
 };
-内存报告("link-p15-end");
+调试内存报告("link-p15-end");
 计时报告("link-p15-end");
-
+// DLL 导出目录 + 基址重定位（Phase 1）
 如果(g_link_dll_mode == 1){
  设 dcount_off = link_data_off_of_sym("__atl_dll_export_count");
  设 dtable_off = link_data_off_of_sym("__atl_dll_export_table");
@@ -1212,7 +1247,7 @@ dexp_wrap_rva.添加(dwrap);
 dexp_fwd_off.添加(dfwd_off);
 dei = dei + 1;
 };
-
+// 分配缺省序号（显式序号优先；从 1 开始，遇冲突向后找）
 设 dnext = 1;
 dei = 0;
 循环(dei < dnent){
@@ -1240,7 +1275,7 @@ dnext = dtry + 1;
 };
 dei = dei + 1;
 };
-
+// 统计序号范围
 设 dmax = 0;
 dei = 0;
 循环(dei < dnent){
@@ -1249,14 +1284,14 @@ dei = dei + 1;
 };
 设 dbase = 1;
 设 dN = dmax - dbase + 1;
-
+// 名称数量
 设 dNnames = 0;
 dei = 0;
 循环(dei < dnent){
 如果((dexp_flags.获取(dei) & 1) != 0){ dNnames = dNnames + 1; };
 dei = dei + 1;
 };
-
+// 目录内布局
  设 dedata_off = align_up(total_data_base, 8);
 设 dfuncs_off = 40;
 设 dnames_off = dfuncs_off + dN * 4;
@@ -1265,7 +1300,7 @@ dei = dei + 1;
 设 ddll_name_rva = data_rva + dedata_off + dcursor;
 link_write_str(data_buf, dedata_off + dcursor, g_link_output_name);
 dcursor = dcursor + g_link_output_name.长度() + 1;
-
+// 名称字符串
 创建 ArrayList:dexp_name_rva;
 dei = 0;
 循环(dei < dnent){
@@ -1278,7 +1313,7 @@ dexp_name_rva.添加(0);
 };
 dei = dei + 1;
 };
-
+// 转发字符串
 创建 ArrayList:dexp_fwd_rva;
 dei = 0;
 循环(dei < dnent){
@@ -1291,7 +1326,7 @@ dexp_fwd_rva.添加(0);
 };
 dei = dei + 1;
 };
-
+// 地址表（按序号）
 设 ddi = 0;
 循环(ddi < dN){
 设 dord2 = dbase + ddi;
@@ -1310,7 +1345,7 @@ write_u32(data_buf, dedata_off + dfuncs_off + ddi * 4, dexp_wrap_rva.获取(dfou
 };
 ddi = ddi + 1;
 };
-
+// 名称表排序（PE 要求按名字升序）
 创建 ArrayList:dname_idx;
 dei = 0;
 循环(dei < dnent){
@@ -1335,7 +1370,7 @@ write_u32(data_buf, dedata_off + dnames_off + dnk * 4, dexp_name_rva.获取(didx
 write_u16(data_buf, dedata_off + dords_off + dnk * 2, dexp_ord.获取(didx) - dbase);
 dnk = dnk + 1;
 };
-
+// 导出目录头
 write_u32(data_buf, dedata_off + 0, 0);
 write_u32(data_buf, dedata_off + 4, 0);
 write_u16(data_buf, dedata_off + 8, 0);
@@ -1352,9 +1387,9 @@ write_u32(data_buf, dedata_off + 36, data_rva + dedata_off + dords_off);
  data_tail_end = dedata_off + dcursor;
 };
 };
-
+// 基址重定位块
 如果(g_link_base_relocs.长度() > 0){
-
+// 升序排序
 设 drk = 1;
 循环(drk < g_link_base_relocs.长度()){
 设 drv = g_link_base_relocs.获取(drk);
@@ -1430,7 +1465,7 @@ write_u32(header_buf, 0x8C, 0);
 write_u32(header_buf, 0x90, 0);
 write_u16(header_buf, 0x94, 240);
  如果(g_link_dll_mode == 1){
- write_u16(header_buf, 0x96, 0x2022);
+ write_u16(header_buf, 0x96, 0x2022);   // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL
  }否则{
  write_u16(header_buf, 0x96, 0x0022);
  };
@@ -1459,14 +1494,18 @@ size_of_image = data_rva + align_up(total_data_vsize, SECTION_ALIGNMENT);
 write_u32(header_buf, 0xD0, size_of_image);
 write_u32(header_buf, 0xD4, 0x200);
 write_u32(header_buf, 0xD8, 0);
-write_u16(header_buf, 0xDC, SUBSYSTEM_CUI);
+write_u16(header_buf, 0xDC, g_link_subsystem);
  如果(g_link_dll_mode == 1){
- write_u16(header_buf, 0xDE, 0x0140);
+ write_u16(header_buf, 0xDE, 0x0140);   // DYNAMIC_BASE | NX_COMPAT
  }否则{
  write_u16(header_buf, 0xDE, 0x0100);
  };
-
-write_u64_lo(header_buf, 0xE0, 0x800000);
+// SizeOfStackReserve: 64MB → 8MB → **32MB**
+// Windows 用它作为主线程栈保留, 且 CreateThread(dwStackSize=0) 的线程也继承它。
+// 8MB 在**默认挡位**够用，但 `-gc` 构建给每个函数额外加了 7 个安全点溢出槽
+// 表现为 ntdll 里 0xC0000005 的伪回溯（`bt` 到 #4 是 0x0）。
+// 32MB 给深递归 4 倍余量；**保留的是地址空间，不是物理内存**（Commit 仍是按需 4KB）。
+write_u64_lo(header_buf, 0xE0, 0x2000000);
 write_u64_lo(header_buf, 0xE8, 0x1000);
 write_u64_lo(header_buf, 0xF0, 0x100000);
 write_u64_lo(header_buf, 0xF8, 0x1000);
@@ -1513,6 +1552,35 @@ win_write_file(h, header_buf, 0x200);
 win_write_file(h, text_buf, text_raw_size);
 win_write_file(h, data_buf, data_raw_size);
 win_close_handle(h);
+};
+// 二进制直出：输出名以 `.bin` 结尾时，另外再写一份**平铺镜像**（无 PE 头）。
+// 镜像 = [0, size)，.text 落 text_rva、.data 落 data_rva；**.bss 不进镜像**（全零，附元信息）。
+// 这是附加产物：.exe 仍然照常写，不改变任何现有行为。
+设 出平铺 = 0;
+设 名长 = output_exe.长度();
+如果(名长 > 4){
+    // ⚠ AT 的 `子字符串(起, 止)` 是**左闭右开区间**，不是 `(起, 个数)`。
+    如果(output_exe.子字符串(名长 - 4, 名长) == ".bin"){ 出平铺 = 1; };
+};
+如果(出平铺 == 1){
+    设 顶端 = 0;
+    如果(text_rva + text_raw_size > 顶端){ 顶端 = text_rva + text_raw_size; };
+    如果(data_rva + data_raw_size > 顶端){ 顶端 = data_rva + data_raw_size; };
+    错误打印("[flat] size=" + 顶端 + " base=" + IMAGE_BASE + " text_rva=" + text_rva +
+        " text_size=" + text_raw_size + " data_rva=" + data_rva + " data_size=" + data_raw_size +
+        " bss_rva=" + bss_rva + " bss_size=" + total_bss_vsize);
+    设 img = 分配(顶端);
+    如果(img != 0){
+        mem_zero(img, 顶端);
+        mem_copy(img, text_rva, text_buf, 0, text_raw_size);
+        mem_copy(img, data_rva, data_buf, 0, data_raw_size);
+        设 hb = win_create_file(平铺路径(output_exe));
+        如果(hb != 0 && hb != -1){
+            win_write_file(hb, img, 顶端);
+            win_close_handle(hb);
+        };
+        释放(img);
+    };
 };
 释放(header_buf);
 释放(text_buf);

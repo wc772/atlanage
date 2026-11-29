@@ -1,0 +1,21 @@
+// 227_字体嵌入加载 — 运行时加载 OTF 并注册 family
+// 规格: AUI_V1.1_规格.md 1.1
+// 期望: 加载=true
+// 期望: 查询=true
+// 期望: PASS 227
+引用.文件("../../标准库/AUI3/入口.at");
+
+图形.无头(真);
+图形.层(1);
+设 fam = 图形.字体("third_party/fonts/NotoSansSC-Regular.otf", "Noto Sans SC");
+打印("加载=" + (fam == "Noto Sans SC"));
+打印("查询=" + (图形.字体("Noto Sans SC") == "Noto Sans SC"));
+
+图形.创建(160x60){
+    窗.填充(黑, 100);
+    标签("字体", 16, 白, 100, 10, 10){
+        标签.字体("Noto Sans SC");
+    };
+};
+窗.运行(1);
+打印("PASS 227");

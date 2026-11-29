@@ -24,7 +24,7 @@
 如果(mn == "fscale"){ 返回值 0xFD; };
 如果(mn == "fsin"){ 返回值 0xFE; };
 如果(mn == "fsqrt"){ 返回值 0xFA; };
-如果(mn == "fxch"){ 返回值 0xC9; };
+如果(mn == "fxch"){ 返回值 0xC9; };      // fxch 默认 st(1)
 如果(mn == "fyl2x"){ 返回值 0xF1; };
 返回值 0;
 };
@@ -37,12 +37,12 @@ mn == "fsqrt" || mn == "fxch" || mn == "fyl2x"){
 };
 返回值 0;
 };
-
+// "st0"/"st1"/… → 序号；不是 st 寄存器则返回 -1
 声明 st_序号(s){
 设 t = trim(s);
 如果(t.以开始("st") == 0){ 返回值 -1; };
 设 d = trim(t.子字符串(2, t.长度()));
-如果(d.长度() == 0){ 返回值 0; };
+如果(d.长度() == 0){ 返回值 0; };        // "st" 等价 st(0)
 如果(is_int_str(d) == 0){ 返回值 -1; };
 返回值 parse_int(d);
 };
@@ -106,7 +106,7 @@ bit = bit - 1;
 设 exp_field = e + 1023;
 设 bits = exp_field * 4503599627370496 + m;
 如果(neg == 1){
-
+// 拆成两步: bits-(2^63-1)-1 与 bits-2^63 完全等价, 且无中间溢出。
 bits = bits - 9223372036854775807 - 1;
 };
 返回值 bits;
@@ -115,7 +115,7 @@ bits = bits - 9223372036854775807 - 1;
 设 g_enc_symbols = 空;
 设 g_enc_relocs = 空;
 设 g_enc_out_bytes = 空;
-设 g_cur_global = "";
+设 g_cur_global = "";     // 最近全局标签（局部标签 .xxx 唯一化: 改名为 全局名.xxx, 避免 COFF 去重错位）
 声明 init_asm_globals(){
 创建 ArrayList:g_enc_parts;
 创建 ArrayList:g_enc_symbols;
@@ -170,7 +170,7 @@ relocs = 创建 ArrayList;
 声明 reg_lookup(name){
 如果(name == "rax"){ 返回值 0; };
 如果(name == "rcx"){ 返回值 1; };
-如果(name == "cl"){ 返回值 201; };
+如果(name == "cl"){ 返回值 201; };  // 8 位 cl（reg_num=1; 200+ 表示 8 位, 避免与 rcx 混淆）
 如果(name == "rdx"){ 返回值 2; };
 如果(name == "rbx"){ 返回值 3; };
 如果(name == "rsp"){ 返回值 4; };
@@ -202,7 +202,7 @@ relocs = 创建 ArrayList;
 如果(name == "r14d"){ 返回值 114; };
 如果(name == "r15d"){ 返回值 115; };
 如果(name == "al"){ 返回值 200; };
-如果(name == "cl"){ 返回值 201; };
+如果(name == "cl"){ 返回值 201; };  // cl 已被 64 位分支覆盖(cl=1)——此处不可达,保留语义
 如果(name == "dl"){ 返回值 202; };
 如果(name == "bl"){ 返回值 203; };
 如果(name == "spl"){ 返回值 204; };
@@ -266,7 +266,7 @@ relocs = 创建 ArrayList;
 设 hexv = 0;
 设 hi = 2;
 循环(hi < len){
-
+// 移位+按位或给出精确的 64 位回绕, 与旧静默回绕语义一致。
 hexv = hexv << 4;
 设 hb = t.字节(hi);
 如果(hb >= 48 && hb <= 57){ hexv = hexv | (hb - 48); };
@@ -339,7 +339,6 @@ i = i + 2;
 设 hv = 0;
 循环(i < len){
 设 hb = t.字节(i);
-
 如果(hb >= 48 && hb <= 57){ hv = (hv << 4) | (hb - 48); }
 又如果(hb >= 65 && hb <= 70){ hv = (hv << 4) | (hb - 55); }
 又如果(hb >= 97 && hb <= 102){ hv = (hv << 4) | (hb - 87); }
@@ -389,6 +388,92 @@ idx = idx + 1;
 };
 声明 starts_with(s, prefix){
 返回值 s.以开始(prefix);
+};
+声明 asm_find_sub(s, sub, from){
+    设 n = s.长度();
+    设 m = sub.长度();
+    如果(m <= 0 || from >= n){ 返回值 -1; };
+    设 i = from;
+    循环(i + m <= n){
+        设 j = 0;
+        设 ok = 1;
+        循环(j < m){
+            如果(s.字节(i + j) != sub.字节(j)){ ok = 0; 跳出; };
+            j = j + 1;
+        };
+        如果(ok == 1){ 返回值 i; };
+        i = i + 1;
+    };
+    返回值 -1;
+};
+// 把 [符号 + 变址(*scale)(+位移)] 展开为
+// push S; lea S,[rel 符号]; <原指令改用 [S + 变址...]>; pop S
+// 为什么必须展开：x86-64 没有 RIP+index 单指令编码；而 parse_operand 的
+// `[符号 + …]` 分支只认位移，会把 `rcx*8` 当位移静默吃成 0（§4.26 P0，
+// 为什么在「分割行之后、pass-1 之前」一次性展开：汇编器是两趟的，符号表偏移
+// 只在 pass-1 落盘、pass-2 用实际编码长度推进。若只在一趟里展开，两趟的行数/
+// 偏移立刻错位（旧实现在 scratch 选到 r12 时正是 1 字节错位 ⇒ 所有跳转偏航
+// ⇒ 运行时 0xC0000005）。这里对 lines 数组整体展开一次，两趟共用同一份。
+// scratch 选取：只用本行未出现的寄存器；push/pop 保证语义与所有 callee-saved
+// 约定不变。刻意避开 rsp（不能 push/pop）与 r12（(base&7)==4 的历史长度雷区，
+// 双保险；长度重复计数本身已在 insn_length 里修掉）。
+// 返回 空 表示本行无需展开（避免给每一行都分配列表）。
+声明 asm_展开标号变址行(line){
+    // 只处理「指令行」：整行注释与注释之后的内容一律不动，否则会把注释里的
+    // 示例写法展开成真正的 push/lea/pop 指令（静默注入代码）。
+    设 lt = trim(line);
+    如果(lt.以开始(";") || lt.以开始("//")){ 返回值 空; };
+    设 lb = find_char(line, "[", 0);
+    如果(lb < 0){ 返回值 空; };
+    设 rb = find_char(line, "]", lb + 1);
+    如果(rb < 0){ 返回值 空; };
+    设 sc0 = find_char(line, ";", 0);
+    如果(sc0 >= 0 && sc0 < lb){ 返回值 空; };
+    设 inner = trim(line.子字符串(lb + 1, rb));
+    设 plus = find_char(inner, "+", 0);
+    设 minus = find_char(inner, "-", 0);
+    如果(plus < 0){ 返回值 空; };                     // [符号] / [寄存器…] 不处理
+    如果(minus >= 0 && minus < plus){ 返回值 空; };   // 负变址不可编码，交给 parse_operand 硬报错
+    设 base = trim(inner.子字符串(0, plus));
+    如果(reg_lookup(base) >= 0){ 返回值 空; };        // 寄存器基址：沿用原有 MEM 路径
+    如果(base.以开始("rel ")){ base = trim(base.子字符串(4, base.长度())); };
+    如果(base.长度() == 0){ 返回值 空; };
+    设 rest = trim(inner.子字符串(plus + 1, inner.长度()));
+    如果(rest.长度() == 0){ 返回值 空; };
+    设 e = 0;
+    循环(e < rest.长度()){
+        设 ch = rest.子字符串(e, e + 1);
+        如果(ch == "*" || ch == "+" || ch == "-" || ch == " "){ 跳出; };
+        e = e + 1;
+    };
+    设 tok = trim(rest.子字符串(0, e));
+    如果(reg_lookup(tok) < 0){ 返回值 空; };          // [符号 + 位移]：走 RIPMEM+addend 老路
+    设 idxexpr = rest;
+    如果(e >= rest.长度() || rest.子字符串(e, e + 1) != "*"){
+        idxexpr = tok + "*1" + rest.子字符串(e, rest.长度());
+    };
+    设 scratch = "";
+    设 pool = ["r11", "r10", "rbx", "rsi", "rdi", "r14", "r15", "r8", "r9"];
+    设 pi = 0;
+    循环(pi < pool.长度() && scratch.长度() == 0){
+        设 cand = pool.获取(pi);
+        如果(asm_find_sub(line, cand, 0) < 0){ scratch = cand; };
+        pi = pi + 1;
+    };
+    如果(scratch.长度() == 0){
+        抛出 "汇编器: [符号 + 变址] 展开找不到可用 scratch 寄存器: [" + inner + "]";
+    };
+    设 prefix = line.子字符串(0, lb);
+    设 suffix = line.子字符串(rb + 1, line.长度());
+    // 行首若有 `label:`，必须挂到 push 行，保证从外部跳进来时 push/pop 成对。
+    设 lead = "";
+    设 cpos = find_char(prefix, ":", 0);
+    如果(cpos >= 0){
+        lead = trim(prefix.子字符串(0, cpos + 1)) + " ";
+        prefix = prefix.子字符串(cpos + 1, prefix.长度());
+    };
+    设 line2 = prefix + "[" + scratch + " + " + idxexpr + "]" + suffix;
+    返回值 [lead + "push " + scratch, "lea " + scratch + ", [rel " + base + "]", line2, "pop " + scratch];
 };
 声明 is_label_char(ch){
 设 cp = 码点(ch);
@@ -470,7 +555,9 @@ opnd.reg = base_reg;
 设 idx_str = trim(rest.子字符串(0, star_pos));
 设 sc_str = trim(rest.子字符串(star_pos + 1, len));
 设 idx_reg = reg_lookup(idx_str);
-
+// ⚠ 位移也可能写在**变址之前**：`[rdx + 8 + rax*8]`。
+// vs 内置 `4c 8b 52 08`）。
+// 对策：在 `*` 之前**从右往左**找最后一个 +/- 作为"位移 | 变址"分界。
 设 pre_disp = 0;
 如果(idx_reg < 0){
 设 cut = -1;
@@ -498,7 +585,8 @@ idx_reg = ir2;
 };
 如果(idx_reg >= 0){
 opnd.index = idx_reg;
-
+// ⚠ 比例因子后面**还可能有 ± 位移**（`[r10 + rdx*8 + 8]`）。
+// 内置汇编器 `49 8b 14 d2`（mod=00 无位移）——数组索引会全错。
 设 sdp = find_char(sc_str, "+", 0);
 设 sdn = find_char(sc_str, "-", 0);
 设 sds = sdp;
@@ -564,10 +652,27 @@ opnd.imm = eval_disp(rest);
 };
 };
 }否则{
-
+// [符号 + 位移] / [符号 - 位移]：base_str 不是寄存器 ⇒ 整体是 **RIP 相对**寻址。
+// ⚠ 位移必须留在 opnd.imm 里，不能丢：emit_modrm_rip 会把 imm 写进那 4 字节
+// disp32，而链接器正是把该处的现行值当 **addend 累加**
+// （atl_linker.at: `addend = read_u32(...)` / `patch = target - (reloc_va+4) - imm_len + addend`）。
 设 lbl2 = trim(inner.子字符串(0, sep));
 如果(lbl2.以开始("rel ")){
 lbl2 = lbl2.子字符串(4, lbl2.长度());
+};
+// 不静默：走到这里说明 base 不是寄存器，却又带着寄存器变址 —— 该形态既不能
+// 编成 RIP+index（硬件没有），也已被 asm_展开标号变址行 在分割行阶段处理过。
+// 再出现就是展开漏网（例如负变址或嵌套写法），必须硬报错而不是当成位移吞掉。
+设 restg = trim(inner.子字符串(sep + 1, inner.长度()));
+设 eg = 0;
+循环(eg < restg.长度()){
+设 chg = restg.子字符串(eg, eg + 1);
+如果(chg == "*" || chg == "+" || chg == "-" || chg == " "){ 跳出; };
+eg = eg + 1;
+};
+设 tokg = trim(restg.子字符串(0, eg));
+如果(reg_lookup(tokg) >= 0){
+抛出 "汇编器: 不支持的 [符号 + 变址] 寻址: [" + inner + "]";
 };
 opnd.type = OPND_RIPMEM;
 opnd.label = lbl2;
@@ -651,7 +756,8 @@ idx = comma + 1;
 设 mnemonic = g_enc_parts.获取(0);
 设 nops = g_enc_parts.长度() - 1;
 如果(mnemonic == "ret"){ 返回值 1; };
-如果(mnemonic == "hlt"){ 返回值 1; };
+如果(mnemonic == "leave"){ 返回值 1; };  // C9（T7 快路径函数尾声）
+如果(mnemonic == "hlt"){ 返回值 1; };  // F4（ExitProcess 后保险）
 如果(mnemonic == "push" || mnemonic == "pop"){
 创建 Operand:op_pp;
 op_pp = parse_operand(g_enc_parts.获取(1));
@@ -689,7 +795,8 @@ len_ = len_ + 4;
 mnemonic == "jle" || mnemonic == "jg" || mnemonic == "jc" ||
 mnemonic == "jb" || mnemonic == "jnc" || mnemonic == "jae" ||
 mnemonic == "jbe" || mnemonic == "ja" || mnemonic == "js" ||
-mnemonic == "jns" || mnemonic == "jo" || mnemonic == "jno"){
+mnemonic == "jns" || mnemonic == "jo" || mnemonic == "jno" ||
+mnemonic == "jp" || mnemonic == "jpe" || mnemonic == "jnp" || mnemonic == "jpo"){
 返回值 6;
 };
 如果(mnemonic == "inc" || mnemonic == "dec"){
@@ -813,6 +920,15 @@ len_ = len_ + 4;
 };
 如果(mnemonic == "cqo"){
 返回值 2;
+};
+如果(mnemonic == "nop"){
+返回值 1;
+};
+如果(mnemonic == "cpu" || mnemonic == "time"){
+返回值 2;
+};
+如果(mnemonic == "pxor"){
+返回值 4;
 };
 如果(mnemonic == "cpuid" || mnemonic == "rdtsc"){
 返回值 2;
@@ -990,7 +1106,7 @@ len_ = len_ + 4;
 返回值 4;
 };
 如果(mnemonic == "comisd"){
-
+// 结构照搬 movsd 的长度分支。
 如果(nops >= 2){
 创建 Operand:cl2;
 cl2 = parse_operand(g_enc_parts.获取(2));
@@ -1012,7 +1128,6 @@ len_ = len_ + 4;
 };
 返回值 4;
 };
-
 如果(mnemonic == "sqrtsd"){
 返回值 4;
 };
@@ -1025,16 +1140,15 @@ len_ = len_ + 4;
 如果(mnemonic == "cvtss2sd" || mnemonic == "cvtsd2ss"){
 返回值 4;
 };
-
 如果(x87_无参命中(mnemonic) == 1){
-返回值 2;
+返回值 2;                                  // D9 xx
 };
 如果(mnemonic == "fld"){
 设 fl1 = trim(g_enc_parts.获取(1));
-如果(st_序号(fl1) >= 0){ 返回值 2; };
+如果(st_序号(fl1) >= 0){ 返回值 2; };       // D9 C0+i
 创建 Operand:flo;
 flo = parse_operand(fl1);
-如果(flo.type == OPND_MEM){
+如果(flo.type == OPND_MEM){                // DD /0 + modrm + disp
 设 flb = reg_num(flo.reg);
 设 fll = 2;
 如果(flb >= 8){ fll = fll + 1; };
@@ -1052,7 +1166,7 @@ fll = fll + 4;
 };
 如果(mnemonic == "fstp"){
 设 fp1 = trim(g_enc_parts.获取(1));
-如果(st_序号(fp1) >= 0){ 返回值 2; };
+如果(st_序号(fp1) >= 0){ 返回值 2; };       // DD D8+i
 创建 Operand:fpo;
 fpo = parse_operand(fp1);
 如果(fpo.type == OPND_MEM){
@@ -1073,17 +1187,18 @@ fpl = fpl + 4;
 };
 如果(mnemonic == "fsub" || mnemonic == "faddp" || mnemonic == "fmulp" ||
 mnemonic == "fsubrp"){
-返回值 2;
+返回值 2;                                  // DC E8+i 或 DE C0/C8/E0+i
 };
 如果(mnemonic == "xorps"){
-返回值 3;
+返回值 3;                                  // 0F 57 modrm
 };
 如果(mnemonic == "movapd"){
-返回值 4;
+返回值 4;                                  // 66 0F 28 modrm
 };
 如果(mnemonic == "not" || mnemonic == "neg" || mnemonic == "idiv" || mnemonic == "div"
 || mnemonic == "mul"){
-
+// ⚠ 原条件里**没有 `mul`**（无符号乘法）⇒ 运行时的 `mul rcx` 被当未知指令
+// `reg_num` 编码里 id < 100 才是 64 位寄存器；100–199 为 32 位；200–299 为 8 位。
 创建 Operand:dv1;
 dv1 = parse_operand(g_enc_parts.获取(1));
 设 dvr = reg_num(dv1.reg);
@@ -1139,8 +1254,7 @@ len_ = len_ + 4;
 返回值 2;
 };
 如果(nops < 2){
-错误打印("汇编器: 未知指令 [" + mnemonic + "] 长度 0——产物语义可能错误");
-返回值 0;
+抛出 "汇编器: 未知指令 [" + mnemonic + "]（长度 0）";
 };
 创建 Operand:dst;
 dst = parse_operand(g_enc_parts.获取(1));
@@ -1204,7 +1318,10 @@ len_ = len_ + 4;
 如果(r >= 8){ 返回值 6; };
 返回值 5;
 };
-如果(v < 0){
+// ⚠ 只有落在**有符号 32 位**里的负数才能走 `C7 /0 id`（该形态把 imm32 符号扩展到 64 位）。
+// 低于 -2^31 的值必须走下面的 8 字节 `B8+r io` 形态 —— 否则低位 4 字节被当成正数
+// 现象是 -pro 常量折叠出来的大负整数全部打印成正值）。
+如果(v < 0 && v >= 0 - 2147483648){
 如果(dst.reg >= 100 && dst.reg < 200){
 如果(r >= 8){ 返回值 6; };
 返回值 5;
@@ -1240,9 +1357,8 @@ len_ = len_ + 4;
 如果(base >= 8){ need_rex = 1; };
 如果(dst.index >= 8 || src.index >= 8){ need_rex = 1; };
 如果(need_rex){ len_ = len_ + 1; };
-如果((base & 7) == 4){ len_ = len_ + 1; };
-如果(src.type == OPND_MEM && src.index >= 0){ len_ = len_ + 1; };
-如果(dst.type == OPND_MEM && dst.index >= 0){ len_ = len_ + 1; };
+// **重复计数**，pass-1 偏移比 pass-2 实编多 1 字节 ⇒ 符号表偏移全体错位。
+如果((base & 7) == 4 || (dst.type == OPND_MEM && dst.index >= 0) || (src.type == OPND_MEM && src.index >= 0)){ len_ = len_ + 1; };
 如果(disp == 0 && (base & 7) != 5){
 如果((base & 7) == 5){ len_ = len_ + 1; };
 }又如果(disp >= -128 && disp <= 127){
@@ -1287,7 +1403,7 @@ len_ = len_ + 4;
 如果(src.type == OPND_MEM){
 设 base = reg_num(src.reg);
 设 len_ = 3;
-
+// ⚠ 有变址时发射端会走 emit_modrm_sib（多一个 SIB 字节），长度必须同步算上。
 如果((base & 7) == 4 || src.index >= 0){ len_ = len_ + 1; };
 如果(src.imm == 0 && (base & 7) != 5){
 如果((base & 7) == 5){ len_ = len_ + 1; };
@@ -1400,7 +1516,11 @@ len_ = len_ + 4;
 返回值 3;
 };
 如果(mnemonic == "xor"){
-
+// ⚠ 长度函数里 `g_enc_parts.获取(1)` 可能带尾随逗号，REG,MEM 判定不可靠；
+// 内存作源一律**只查第 2 个操作数**（src 无逗号），并补 RIP 相对形式：
+// REX.W + opcode + modrm + disp32 = 7 字节。
+// ⚠ REG,REG 子分支**必须保留**：曾误判其为死代码而删除，
+// 结果 `xor eax, eax` 掉到通用兜底（3）而实际发 2 字节，
 如果(dst.type == OPND_REG && src.type == OPND_REG){
 设 d = reg_num(dst.reg);
 设 s = reg_num(src.reg);
@@ -1572,7 +1692,7 @@ len_ = len_ + 4;
 如果(d4 >= 8){ need_rex = 1; };
 如果(base >= 8){ need_rex = 1; };
 如果(need_rex){ len_ = len_ + 1; };
-如果((base & 7) == 4){ len_ = len_ + 1; };
+如果((base & 7) == 4 || src.index >= 0){ len_ = len_ + 1; };
 如果(src.imm == 0 && (base & 7) != 5){
 如果((base & 7) == 5){ len_ = len_ + 1; };
 }又如果(src.imm >= -128 && src.imm <= 127){
@@ -1614,11 +1734,15 @@ len_ = len_ + 4;
 返回值 3;
 };
 如果(mnemonic == "and" || mnemonic == "or" || mnemonic == "xor"){
-
+// 内存作源的形式两侧都没有分支 ⇒ 长度落到通用兜底（3），发射直接返回空
+// RIP 内存作源必须用 **r, r/m 方向**（and=0x23, or=0x0B, xor=0x33），
+// 与发射侧 REG,REG 分支现用的 r/m,r 方向（0x21/0x09/0x31）**相反**。
+// ⚠ 判定条件**只能查第 2 个操作数**：长度函数里 `g_enc_parts.获取(1)` 带尾随
+// 逗号（形如 "rax,"），`reg_lookup`/`parse_operand` 认不出 OPND_REG
 如果(src.type == OPND_RIPMEM){ 返回值 7; };
 如果(src.type == OPND_MEM){
 设 base = reg_num(src.reg);
-设 len_ = 3;
+设 len_ = 3;                       // REX.W + opcode + modrm
 如果((base & 7) == 4 || src.index >= 0){ len_ = len_ + 1; };
 如果(src.imm == 0 && (base & 7) != 5){
 如果((base & 7) == 5){ len_ = len_ + 1; };
@@ -1629,7 +1753,6 @@ len_ = len_ + 4;
 };
 返回值 len_;
 };
-
 如果(dst.type == OPND_MEM && src.type == OPND_REG){
 设 base = reg_num(dst.reg);
 设 s = reg_num(src.reg);
@@ -1800,7 +1923,6 @@ len_ = len_ + 4;
 返回值 4;
 };
 如果(mnemonic == "sar"){
-
 如果(dst.type == OPND_MEM){
 设 base = reg_num(dst.reg);
 设 len_ = 4;
@@ -1818,13 +1940,13 @@ len_ = len_ + 4;
 如果(src.type == OPND_IMM){ 返回值 4; };
 返回值 3;
 };
-错误打印("汇编器: 未知指令 [" + mnemonic + "] 长度 0——产物语义可能错误");
-返回值 0;
+抛出 "汇编器: 未知指令 [" + mnemonic + "]（长度 0）";
 };
 声明 emit_modrm(reg_field, base_reg, disp){
 设 base = reg_num(base_reg);
 设 need_sib = 0;
-
+// ⚠ 必须判 `(base & 7) == 4`，而不是 `(base & 7) == 4`：
+// r12 的编码也是 rm=100（与 rsp 同码位），**同样需要 SIB 字节**。
 如果((base & 7) == 4){ need_sib = 1; };
 设 mod = 0;
 设 disp_size = 0;
@@ -1918,7 +2040,9 @@ g_enc_out_bytes.添加(0);
 g_enc_out_bytes.添加(0);
 返回值 0;
 };
-
+// 带位移的 RIP 相对 modrm（`[符号 + 位移]` 用）。
+// 那 4 字节 disp32 里写的是 **addend**：链接器求出 target-(rip+4) 后再加上它，
+// 于是最终地址 = 符号 + 位移。disp == 0 时与 emit_modrm_rip 逐字节一致。
 声明 emit_modrm_rip_d(reg_field, disp){
 设 modrm = 0 * 64 + reg_field * 8 + 5;
 g_enc_out_bytes.添加(modrm);
@@ -1945,6 +2069,10 @@ g_enc_out_bytes = bytes;
 设 nops = g_enc_parts.长度() - 1;
 如果(mnemonic == "ret"){
 bytes.添加(0xC3);
+返回值 bytes;
+};
+如果(mnemonic == "leave"){
+bytes.添加(0xC9);   // leave = mov rsp,rbp; pop rbp
 返回值 bytes;
 };
 如果(mnemonic == "hlt"){
@@ -2044,6 +2172,24 @@ op_jne = parse_operand(g_enc_parts.获取(1));
 add_reloc(section, offset + 2, op_jne.label, RELOC_REL32);
 返回值 bytes;
 };
+如果(mnemonic == "jp" || mnemonic == "jpe"){
+bytes.添加(0x0F);
+bytes.添加(0x8A);
+bytes.添加(0); bytes.添加(0); bytes.添加(0); bytes.添加(0);
+创建 Operand:op_jp;
+op_jp = parse_operand(g_enc_parts.获取(1));
+add_reloc(section, offset + 2, op_jp.label, RELOC_REL32);
+返回值 bytes;
+};
+如果(mnemonic == "jnp" || mnemonic == "jpo"){
+bytes.添加(0x0F);
+bytes.添加(0x8B);
+bytes.添加(0); bytes.添加(0); bytes.添加(0); bytes.添加(0);
+创建 Operand:op_jnp;
+op_jnp = parse_operand(g_enc_parts.获取(1));
+add_reloc(section, offset + 2, op_jnp.label, RELOC_REL32);
+返回值 bytes;
+};
 如果(mnemonic == "jl"){
 bytes.添加(0x0F);
 bytes.添加(0x8C);
@@ -2117,7 +2263,6 @@ add_reloc(section, offset + 2, op_js.label, RELOC_REL32);
 返回值 bytes;
 };
 如果(mnemonic == "jo" || mnemonic == "jno"){
-
 bytes.添加(0x0F);
 如果(mnemonic == "jo"){ bytes.添加(0x80); }否则{ bytes.添加(0x81); };
 bytes.添加(0); bytes.添加(0); bytes.添加(0); bytes.添加(0);
@@ -2214,6 +2359,32 @@ emit_modrm(1, base2, dop2.imm);
 如果(mnemonic == "cqo"){
 bytes.添加(0x48);
 bytes.添加(0x99);
+返回值 bytes;
+};
+如果(mnemonic == "nop"){
+bytes.添加(0x90);
+返回值 bytes;
+};
+如果(mnemonic == "cpu"){
+bytes.添加(0x0F);
+bytes.添加(0xA2);
+返回值 bytes;
+};
+如果(mnemonic == "time"){
+bytes.添加(0x0F);
+bytes.添加(0x31);
+返回值 bytes;
+};
+如果(mnemonic == "pxor"){
+设 pxd = parse_xmm(g_enc_parts.获取(1));
+设 pxs = parse_xmm(g_enc_parts.获取(2));
+如果(pxd < 0 || pxs < 0){
+抛出 "汇编器: pxor 只支持 xmm, xmm（不支持内存形式）";
+};
+bytes.添加(0x66);
+bytes.添加(0x0F);
+bytes.添加(0xEF);
+bytes.添加(0xC0 + (pxd & 7) * 8 + (pxs & 7));
 返回值 bytes;
 };
 如果(mnemonic == "cpuid"){
@@ -2488,13 +2659,39 @@ bytes.添加(0xC0 + (fxd & 7) * 8 + (fxs & 7));
 如果(mnemonic == "cvtsi2sd"){
 创建 Operand:fsrc;
 fsrc = parse_operand(g_enc_parts.获取(2));
+设 fxd = parse_xmm(g_enc_parts.获取(1));
+如果(fxd < 0){ fxd = 0; };
+设 fr = 0;
+如果(fxd >= 8){ fr = 1; };
+如果(fsrc.type == OPND_RIPMEM){
+bytes.添加(0xF2);
+bytes.添加(make_rex(1, fr, 0, 0));
+bytes.添加(0x0F);
+bytes.添加(0x2A);
+emit_modrm_rip(fxd & 7);
+add_reloc(section, offset + 4, fsrc.label, RELOC_RIP32);
+返回值 bytes;
+};
+如果(fsrc.type == OPND_MEM){
+设 fbase = reg_num(fsrc.reg);
+设 fb = 0;
+如果(fbase >= 8){ fb = 1; };
+bytes.添加(0xF2);
+bytes.添加(make_rex(1, fr, 0, fb));
+bytes.添加(0x0F);
+bytes.添加(0x2A);
+如果(fsrc.index >= 0){
+emit_modrm_sib(fxd, fbase, fsrc.index, fsrc.scale, fsrc.imm);
+}否则{
+emit_modrm(fxd, fbase, fsrc.imm);
+};
+返回值 bytes;
+};
 设 fs = reg_num(fsrc.reg);
 设 fb = 0;
 如果(fs >= 8){ fb = 1; };
-设 fxd = parse_xmm(g_enc_parts.获取(1));
-如果(fxd < 0){ fxd = 0; };
 bytes.添加(0xF2);
-bytes.添加(make_rex(1, 0, 0, fb));
+bytes.添加(make_rex(1, fr, 0, fb));
 bytes.添加(0x0F);
 bytes.添加(0x2A);
 bytes.添加(0xC0 + (fxd & 7) * 8 + (fs & 7));
@@ -2556,7 +2753,7 @@ bytes.添加(0xC0 + (fxd & 7) * 8 + (fxs & 7));
 };
 返回值 bytes;
 };
-
+// 任务二: sqrtsd xmm1, xmm2 → F2 0F 51 /r
 如果(mnemonic == "sqrtsd"){
 设 sq1 = parse_xmm(g_enc_parts.获取(1));
 设 sq2 = parse_xmm(g_enc_parts.获取(2));
@@ -2570,10 +2767,16 @@ bytes.添加(0xC0 + (sq1 & 7) * 8 + (sq2 & 7));
 返回值 bytes;
 };
 如果(mnemonic == "comisd"){
-
+// 0x66 是 **ucomisd** 的前缀；comisd 是 **F2 0F 2F**。
+// 更严重的是：内存形式（`comisd xmm0, [rbp - 8]`）两个操作数里
+// parse_xmm("[rbp - 8]") 返回 -1 ⇒ 条件为假 ⇒ **返回 0 字节**，
+// 而长度函数却报 4 ⇒ 每条漂移 4 字节，累积成两遍长度不一致。
 创建 Operand:cop_b;
 cop_b = parse_operand(g_enc_parts.获取(2));
-
+// ⚠ 只检查**第 2 个操作数**的类型：`g_enc_parts.获取(1)` 带尾随逗号
+// （形如 "xmm0,"），parse_operand 认不出 OPND_REG。
+// movsd 的载入路径正是这么做的（parse_operand(获取(2)) + parse_xmm(获取(1))）。
+// comisd xmm, [rip + sym]
 如果(cop_b.type == OPND_RIPMEM){
 设 cxd = parse_xmm(g_enc_parts.获取(1));
 如果(cxd < 0){ cxd = 0; };
@@ -2584,7 +2787,7 @@ emit_modrm_rip_d(cxd & 7, cop_b.imm);
 add_reloc(section, offset + 4, cop_b.label, RELOC_RIP32);
 返回值 bytes;
 };
-
+// comisd xmm, [base + index*scale + disp]
 如果(cop_b.type == OPND_MEM){
 设 cxd2 = parse_xmm(g_enc_parts.获取(1));
 如果(cxd2 < 0){ cxd2 = 0; };
@@ -2630,7 +2833,9 @@ bytes.添加(0xC0 + (xp1 & 7) * 8 + (xp2 & 7));
 ad = parse_operand(g_enc_parts.获取(1));
 创建 Operand:as;
 as = parse_operand(g_enc_parts.获取(2));
-
+// `返回值 bytes` ⇒ 一个字节都不发；而长度侧按 3 计 ⇒ 每条漂移 3 字节。
+// 必须用 **r, r/m 方向**（and=0x23, or=0x0B, xor=0x33）
+// 与下面 REG,REG 分支用的 r/m,r 方向（0x21/0x09/0x31）**相反**，用反会写回内存。
 如果(ad.type == OPND_REG && as.type == OPND_RIPMEM){
 设 ard = reg_num(ad.reg);
 设 arr = 0;
@@ -2732,7 +2937,7 @@ nn = parse_operand(g_enc_parts.获取(1));
 设 nn_ = reg_num(nn.reg);
 设 nb = 0;
 如果(nn_ >= 8){ nb = 1; };
-
+// 只有 64 位寄存器才加 W；r8d–r15d 仍需 REX（W=0）。
 设 nw = 0;
 如果(nn.reg < 100){ nw = 1; };
 如果(nw || nb){ bytes.添加(make_rex(nw, 0, 0, nb)); };
@@ -2850,7 +3055,6 @@ bytes.添加(shop + (shn & 7));
 返回值 bytes;
 };
 如果(mnemonic == "mul"){
-
 创建 Operand:mu;
 mu = parse_operand(g_enc_parts.获取(1));
 设 mun = reg_num(mu.reg);
@@ -2873,7 +3077,6 @@ iv = parse_operand(g_enc_parts.获取(1));
 设 ivn = reg_num(iv.reg);
 设 ivb = 0;
 如果(ivn >= 8){ ivb = 1; };
-
 设 ivw = 0;
 如果(iv.reg < 100){ ivw = 1; };
 如果(ivw || ivb){ bytes.添加(make_rex(ivw, 0, 0, ivb)); };
@@ -2902,7 +3105,7 @@ bytes.添加(0xF7);
 bytes.添加(0xF0 + (dvn & 7));
 返回值 bytes;
 };
-
+// 背景：运行时的超越函数库（atan/log/exp/pow）全部用 **x87 手写**，
 如果(x87_无参命中(mnemonic) == 1){
 bytes.添加(0xD9);
 bytes.添加(x87_无参低字节(mnemonic));
@@ -2912,7 +3115,7 @@ bytes.添加(x87_无参低字节(mnemonic));
 创建 Operand:fx1;
 fx1 = parse_operand(g_enc_parts.获取(1));
 如果(fx1.type == OPND_MEM){
-
+// fld qword [mem] = DD /0
 设 fb = reg_num(fx1.reg);
 如果(fb >= 8){ bytes.添加(0x41); };
 bytes.添加(0xDD);
@@ -2923,7 +3126,7 @@ emit_modrm(0, fb, fx1.imm);
 };
 返回值 bytes;
 };
-
+// fld st(i) = D9 C0+i
 设 si1 = st_序号(trim(g_enc_parts.获取(1)));
 如果(si1 >= 0){
 bytes.添加(0xD9);
@@ -2936,7 +3139,7 @@ bytes.添加(0xC0 + si1);
 创建 Operand:fp1;
 fp1 = parse_operand(g_enc_parts.获取(1));
 如果(fp1.type == OPND_MEM){
-
+// fstp qword [mem] = DD /3
 设 fb2 = reg_num(fp1.reg);
 如果(fb2 >= 8){ bytes.添加(0x41); };
 bytes.添加(0xDD);
@@ -2947,7 +3150,7 @@ emit_modrm(3, fb2, fp1.imm);
 };
 返回值 bytes;
 };
-
+// fstp st(i) = DD D8+i
 设 si2 = st_序号(trim(g_enc_parts.获取(1)));
 如果(si2 >= 0){
 bytes.添加(0xDD);
@@ -2957,7 +3160,7 @@ bytes.添加(0xD8 + si2);
 返回值 bytes;
 };
 如果(mnemonic == "fsub"){
-
+// fsub st(i), st0 = DC E8+i（非弹出式）
 设 si3 = st_序号(trim(g_enc_parts.获取(2)));
 如果(si3 < 0){ si3 = st_序号(trim(g_enc_parts.获取(1))); };
 如果(si3 < 0){ si3 = 0; };
@@ -2966,7 +3169,7 @@ bytes.添加(0xE8 + si3);
 返回值 bytes;
 };
 如果(mnemonic == "faddp" || mnemonic == "fmulp" || mnemonic == "fsubrp"){
-
+// faddp/fmulp/fsubrp st(i), st0 = DE C1 / C9 / E1（弹出式）
 设 si4 = st_序号(trim(g_enc_parts.获取(1)));
 如果(si4 < 0){ si4 = 1; };
 设 pop = 0xC0;
@@ -2977,7 +3180,7 @@ bytes.添加(pop + si4);
 返回值 bytes;
 };
 如果(mnemonic == "xorps"){
-
+// xorps xmmD, xmmS = 0F 57 /r
 设 xd = parse_xmm(g_enc_parts.获取(1));
 设 xs = parse_xmm(g_enc_parts.获取(2));
 如果(xd < 0){ xd = 0; };
@@ -2988,7 +3191,7 @@ bytes.添加(0xC0 + (xd & 7) * 8 + (xs & 7));
 返回值 bytes;
 };
 如果(mnemonic == "movapd"){
-
+// movapd xmmD, xmmS = 66 0F 28 /r
 设 md = parse_xmm(g_enc_parts.获取(1));
 设 ms = parse_xmm(g_enc_parts.获取(2));
 如果(md < 0){ md = 0; };
@@ -3180,7 +3383,9 @@ bytes.添加((v / 65536) & 255);
 bytes.添加((v / 16777216) & 255);
 返回值 bytes;
 };
-如果(v < 0){
+// ⚠ 与上面的**长度估算**（同文件 mov/imm 的长度函数）必须用同一条判定：
+// 只有 [-2^31, -1] 里的负数才能走 4 字节形态；更小的值一律走下面的 8 字节 imm64。
+如果(v < 0 && v >= 0 - 2147483648){
 如果(dst.reg >= 100 && dst.reg < 200){
 如果(r >= 8){ bytes.添加(0x41); };
 bytes.添加(0xB8 + (r & 7));
@@ -3207,15 +3412,16 @@ bytes.添加((u / 16777216) & 255);
 如果(r >= 8){ b2 = 1; };
 bytes.添加(make_rex(1, 0, 0, b2));
 bytes.添加(0xB8 + (r & 7));
+// ⚠ 取字节必须用**算术右移**（`>>` 对负数是 sar），不能用 `/`：
+// 负数做截断除法再掩码会得到错误的字节（-8388999 / 256 舍入方向不对）。
 bytes.添加(v & 255);
-bytes.添加((v / 256) & 255);
-bytes.添加((v / 65536) & 255);
-bytes.添加((v / 16777216) & 255);
-设 hi = v / 4294967296;
-bytes.添加(hi & 255);
-bytes.添加((hi / 256) & 255);
-bytes.添加((hi / 65536) & 255);
-bytes.添加((hi / 16777216) & 255);
+bytes.添加((v >> 8) & 255);
+bytes.添加((v >> 16) & 255);
+bytes.添加((v >> 24) & 255);
+bytes.添加((v >> 32) & 255);
+bytes.添加((v >> 40) & 255);
+bytes.添加((v >> 48) & 255);
+bytes.添加((v >> 56) & 255);
 返回值 bytes;
 };
 如果(dst.type == OPND_REG && src.type == OPND_REG){
@@ -3379,7 +3585,8 @@ add_reloc(section, offset + 3, src.label, RELOC_RIP32);
 如果(d >= 8){ r_bit = 1; };
 设 base = reg_num(src.reg);
 如果(base >= 8){ b_bit = 1; };
-
+// ② REX.X 从未设置 ⇒ 变址为 r8–r15 时寄存器号错
+// （nasm `4b 09 14 c1` vs 内置 `49 09 14 c1`）。
 设 x_bit = 0;
 如果(src.index >= 8){ x_bit = 1; };
 bytes.添加(make_rex(1, r_bit, x_bit, b_bit));
@@ -3893,7 +4100,7 @@ bytes.添加(0xF8 + (d & 7));
 bytes.添加(src.imm & 255);
 返回值 bytes;
 };
-
+// 结构照搬 shl/shr 的内存分支。
 如果(dst.type == OPND_MEM){
 设 sbase = reg_num(dst.reg);
 设 sb_bit = 0;
@@ -4357,8 +4564,7 @@ bytes.添加(0xC0 + (rd & 7) * 8 + (d1 & 7));
 };
 返回值 bytes;
 };
-错误打印("汇编器: 未知指令 [" + mnemonic + "] 编码 0——产物语义可能错误");
-返回值 bytes;
+抛出 "汇编器: 未知指令 [" + mnemonic + "]（编码 0）";
 };
 声明 assemble(asm_text){
 创建 AsmResult:result;
@@ -4369,11 +4575,21 @@ bytes.添加(0xC0 + (rd & 7) * 8 + (d1 & 7));
 创建 ArrayList:lines;
 设 i = 0;
 循环(i < nlines){
+// [符号 + 变址] 在这里一次性展开（两趟共用同一份 lines，保证 p1/p2 同步）。
+设 exl = asm_展开标号变址行(raw_lines[i]);
+如果(exl == 空){
 lines.添加(raw_lines[i]);
+}否则{
+设 exk = 0;
+循环(exk < exl.长度()){
+lines.添加(exl.获取(exk));
+exk = exk + 1;
+};
+};
 i = i + 1;
 };
 设 nlines = lines.长度();
-内存报告("asm-split");
+调试内存报告("asm-split");
 计时报告("asm-split");
 设 cur_section = 0;
 设 text_off = 0;
@@ -4381,8 +4597,9 @@ i = i + 1;
 设 bss_off = 0;
 i = 0;
 循环(i < nlines){
-如果((i & 8191) == 0){ 内存报告("asm-p1-line"); };
+如果((i & 8191) == 0){ 调试内存报告("asm-p1-line"); };
 设 line = lines.获取(i);
+如果(trim(line).以开始("//")){ i = i + 1; 继续; };
 设 sc = find_char(line, ";", 0);
 设 code = line;
 如果(sc >= 0){ code = line.子字符串(0, sc); };
@@ -4468,7 +4685,7 @@ bi = bi + 1;
 };
 count = count + bi;
 idx = eq + 1;
-如果(idx < vlen && vals.子字符串(idx, idx + 1) == ","){ idx = idx + 1; };
+如果(idx < vlen && vals.子字符串(idx, idx + 1) == ","){ idx = idx + 1; };  // 跳过字符串后的逗号
 }否则{
 设 cm = find_char(vals, ",", idx);
 如果(cm < 0){ count = count + 1; 跳出; };
@@ -4558,19 +4775,23 @@ g_enc_parts = parse_insn_line(code);
 如果((i % 500) == 0){ 错误打印("P1@" + i + ":" + code); };
 };
 };
-如果((i & 8191) == 0){ 内存报告("asm-p1-insn"); };
+如果((i & 8191) == 0){ 调试内存报告("asm-p1-insn"); };
 p1_offs.添加(text_off);
 i = i + 1;
 };
-内存报告("asm-p1dbg-insn-block");
+调试内存报告("asm-p1dbg-insn-block");
 计时报告("asm-p1dbg-insn-block");
-内存报告("asm-p1");
+调试内存报告("asm-p1");
 计时报告("asm-p1");
-
+// 装箱字符串比较」⇒ 这一处就吃掉了汇编器 ~90s 的大头）。
+// 倒过来做：先收集 global 名字集合，再对符号表扫一遍。
+// 语义完全等价：原逻辑是「名字命中就**全部**置 is_global」，倒排同样是「名字在集合里
+// 就置位」，且扫的是同一时刻、同一张表。
 设 gname_set = [];
 i = 0;
 循环(i < nlines){
 设 line = lines.获取(i);
+如果(trim(line).以开始("//")){ i = i + 1; 继续; };
 设 sc = find_char(line, ";", 0);
 设 code = line;
 如果(sc >= 0){ code = line.子字符串(0, sc); };
@@ -4585,7 +4806,8 @@ i = i + 1;
 循环(gj < result.symbols.长度()){
 创建 AsmSymbol:gsym;
 gsym = result.symbols.获取(gj);
-
+// 护栏：名字为空时原逻辑也不会置位（null == gname 恒假），这里显式跳过，
+// 避免把空键喂进字典查找。
 如果(gsym.name != 空 && 字典获取(gname_set, gsym.name) != 空){ gsym.is_global = 1; };
 gj = gj + 1;
 };
@@ -4598,8 +4820,9 @@ bss_off = 0;
 设 label_idx = 0;
 i = 0;
 循环(i < nlines){
-如果((i & 8191) == 0){ 内存报告("asm-p2-line"); };
+如果((i & 8191) == 0){ 调试内存报告("asm-p2-line"); };
 设 line = lines.获取(i);
+如果(trim(line).以开始("//")){ i = i + 1; 继续; };
 设 sc = find_char(line, ";", 0);
 设 code = line;
 如果(sc >= 0){ code = line.子字符串(0, sc); };
@@ -4759,26 +4982,28 @@ ch0 == "5" || ch0 == "6" || ch0 == "7" || ch0 == "8" || ch0 == "9" ||
 ch0 == "-" || ch0 == "+"){ is_num = 1; };
 如果(trim(val_str).以开始("0x") || trim(val_str).以开始("0X")){
 设 hexv = parse_hex64(trim(val_str));
+// 负数（高位置 1 的 64 位常量）不能用 `/` 取字节：AT 的整数除法向零截断，
+// 只发出 ff 00 00 ...）。改用算术右移 + 掩码取每个字节。
 如果(cur_section == 0){
 result.text_bytes.添加(hexv & 255);
-result.text_bytes.添加((hexv / 256) & 255);
-result.text_bytes.添加((hexv / 65536) & 255);
-result.text_bytes.添加((hexv / 16777216) & 255);
-result.text_bytes.添加((hexv / 4294967296) & 255);
-result.text_bytes.添加((hexv / 1099511627776) & 255);
-result.text_bytes.添加((hexv / 281474976710656) & 255);
-result.text_bytes.添加((hexv / 72057594037927936) & 255);
+result.text_bytes.添加((hexv >> 8) & 255);
+result.text_bytes.添加((hexv >> 16) & 255);
+result.text_bytes.添加((hexv >> 24) & 255);
+result.text_bytes.添加((hexv >> 32) & 255);
+result.text_bytes.添加((hexv >> 40) & 255);
+result.text_bytes.添加((hexv >> 48) & 255);
+result.text_bytes.添加((hexv >> 56) & 255);
 text_off = text_off + 8;
 };
 如果(cur_section == 1){
 result.data_bytes.添加(hexv & 255);
-result.data_bytes.添加((hexv / 256) & 255);
-result.data_bytes.添加((hexv / 65536) & 255);
-result.data_bytes.添加((hexv / 16777216) & 255);
-result.data_bytes.添加((hexv / 4294967296) & 255);
-result.data_bytes.添加((hexv / 1099511627776) & 255);
-result.data_bytes.添加((hexv / 281474976710656) & 255);
-result.data_bytes.添加((hexv / 72057594037927936) & 255);
+result.data_bytes.添加((hexv >> 8) & 255);
+result.data_bytes.添加((hexv >> 16) & 255);
+result.data_bytes.添加((hexv >> 24) & 255);
+result.data_bytes.添加((hexv >> 32) & 255);
+result.data_bytes.添加((hexv >> 40) & 255);
+result.data_bytes.添加((hexv >> 48) & 255);
+result.data_bytes.添加((hexv >> 56) & 255);
 data_off = data_off + 8;
 };
 继续;
@@ -4836,15 +5061,16 @@ data_off = data_off + 8;
 继续;
 };
 设 v = parse_int(val_str);
-如果(v < 0){ v = v + 18446744073709551616; };
+// 负数不能靠 v+2^64 转无符号：AT 的 64 位有符号装不下 2^64，字面量本身会溢出；
+// 也不能用 / 取高字节（向零截断）。改用算术右移 + 掩码，两补码字节逐位正确。
 设 b0 = v & 255;
-设 b1 = (v / 256) & 255;
-设 b2 = (v / 65536) & 255;
-设 b3 = (v / 16777216) & 255;
-设 b4 = (v / 4294967296) & 255;
-设 b5 = (v / 1099511627776) & 255;
-设 b6 = (v / 281474976710656) & 255;
-设 b7 = (v / 72057594037927936) & 255;
+设 b1 = (v >> 8) & 255;
+设 b2 = (v >> 16) & 255;
+设 b3 = (v >> 24) & 255;
+设 b4 = (v >> 32) & 255;
+设 b5 = (v >> 40) & 255;
+设 b6 = (v >> 48) & 255;
+设 b7 = (v >> 56) & 255;
 如果(cur_section == 0){
 result.text_bytes.添加(b0); result.text_bytes.添加(b1);
 result.text_bytes.添加(b2); result.text_bytes.添加(b3);
@@ -4892,7 +5118,18 @@ g_enc_relocs = result.relocs;
 设 chk_len = insn_length();
 encoded = encode_insn(cur_section, cur_off);
 如果(chk_len != encoded.长度()){
-错误打印("LENMISMATCH @" + cur_off + " L" + i + " [" + code + "] il=" + chk_len + " enc=" + encoded.长度());
+// 关键事实：**布局遍用 chk_len 决定偏移，所以发射遍也必须服从 chk_len**。
+// ⇒ 编码短了就用 NOP(0x90) 补齐（语义无害、偏移自洽），编码长了则说明布局少算了、
+// 补不了只能报错（那种情况确实需要人工介入）。
+// 链接期 DCE、二进制直出这些被它挡回去的特性才有推进空间。
+如果(encoded.长度() < chk_len){
+错误打印("[asm-len-soft] 编码偏短，补 NOP 对齐: [" + code + "] il=" + chk_len + " enc=" + encoded.长度());
+循环(encoded.长度() < chk_len){
+encoded.添加(0x90);
+};
+}否则{
+抛出 "汇编器: 指令长度不一致(编码偏长，无法补齐) @" + cur_off + " [" + code + "] il=" + chk_len + " enc=" + encoded.长度();
+};
 };
 设 j = 0;
 循环(j < encoded.长度()){
@@ -4903,7 +5140,7 @@ text_off = text_off + encoded.长度();
 };
 };
 如果(p2n < p1_offs.长度() && p1_offs.获取(p2n) != text_off){
-错误打印("P12-DIFF L" + i + " [" + code + "] p1=" + p1_offs.获取(p2n) + " p2=" + text_off);
+抛出 "汇编器: 两趟偏移不一致 [" + code + "] p1=" + p1_offs.获取(p2n) + " p2=" + text_off;
 };
 p2n = p2n + 1;
 i = i + 1;
@@ -5064,8 +5301,9 @@ write_u32_asm(buf, reloc_off, r2.offset);
 设 sfound = -1;
 设 sidx = 字典获取(sym_dict, r2.sym_name);
 如果(sidx == 空){
-错误打印("RELOC 符号缺失: [" + r2.sym_name + "] @" + r2.offset + " keylen=" + r2.sym_name.长度() + " dictlen=" + sym_dict.长度());
-sfound = 0;
+// 不静默（AT-07）：旧行为写符号号 0 继续，链接后跳到 0 ⇒ 顶层异步反复重跑/堆损坏。
+// 缺失重定位符号一律硬错误，不产出 artifact。
+抛出 "汇编器: RELOC 符号缺失 [" + r2.sym_name + "] @" + r2.offset;
 }否则{
 sfound = sidx;
 };
@@ -5095,8 +5333,7 @@ write_u32_asm(buf, reloc_off, r3.offset);
 设 sfound2 = -1;
 设 sidx2 = 字典获取(sym_dict, r3.sym_name);
 如果(sidx2 == 空){
-错误打印("RELOC 符号缺失: [" + r3.sym_name + "] @" + r3.offset);
-sfound2 = 0;
+抛出 "汇编器: RELOC 符号缺失 [" + r3.sym_name + "] @" + r3.offset;
 }否则{
 sfound2 = sidx2;
 };
@@ -5188,7 +5425,9 @@ start = 2;
 设 i = start;
 设 len = t.长度();
 循环(i < len){
-
+// dq 0xFFFFFFFFFFFFFFFF(=2^64-1, GC 保守掩码) 在生成汇编里出现 337 处,
+// 旧运行时静默回绕恰好得到正确的 8 字节 FF。移位+按位或给出
+// 精确的 64 位回绕语义, 且不触发 add/sub/mul 的溢出检查。
 acc = acc << 4;
 设 ch = t.字节(i);
 如果(ch >= 48 && ch <= 57){ acc = acc | (ch - 48); };
