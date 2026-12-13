@@ -36,8 +36,8 @@ if ($LASTEXITCODE -ne 0) { Write-Host "atlv1 -link 失败" -ForegroundColor Red;
 Write-Host "  AT-V2_self.exe 生成完成（全自研链第二代）" -ForegroundColor Green
 
 Write-Host "===== 步骤4: 输出一致性比较（自举收敛） =====" -ForegroundColor Yellow
-& .\AT-V2.exe 回归测试/t1_format.at | Out-File -FilePath "_selfbuild_a.asm" -Encoding ascii
-& .\AT-V2_self.exe 回归测试/t1_format.at | Out-File -FilePath "_selfbuild_b.asm" -Encoding ascii
+& .\AT-V2.exe 测试/回归/t1_format.at | Out-File -FilePath "_selfbuild_a.asm" -Encoding ascii
+& .\AT-V2_self.exe 测试/回归/t1_format.at | Out-File -FilePath "_selfbuild_b.asm" -Encoding ascii
 $fa = Get-Content -LiteralPath "_selfbuild_a.asm" -Raw
 $fb = Get-Content -LiteralPath "_selfbuild_b.asm" -Raw
 if ($fa -eq $fb) {

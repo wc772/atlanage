@@ -130,7 +130,7 @@ def _verify_bootstrap_fixpoint(ctx):
 
 def _step(which):
 
-    return ["python", os.path.join("构建辅助", "构建步骤.py"), which]
+    return ["python", os.path.join("工具", "构建步骤.py"), which]
 
 def make_graph():
     N = []
@@ -149,7 +149,7 @@ def make_graph():
         name="rt.norm",
         desc="规范化汇编（剥离运行时外壳与重复符号）",
         deps=["rt.asm"],
-        inputs=["_atl_build.asm", "atcli_trim.py", "构建辅助/构建步骤.py"],
+        inputs=["_atl_build.asm", "atcli_trim.py", "工具/构建步骤.py"],
         outputs=[os.path.join(TMP, "rt.asm")],
         size_min=MIN_RT_ASM,
         sandbox=True,

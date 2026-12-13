@@ -80,7 +80,7 @@ class Sandbox:
                 if os.path.exists(os.path.join(ROOT, t)):
                     self._mirror(t)
 
-        for d in ("构建辅助",):
+        for d in ("工具",):
             p = os.path.join(ROOT, d)
             if os.path.isdir(p):
                 for f in os.listdir(p):
