@@ -13,15 +13,6 @@ __pycache__/
 *.obj
 !/atl_rt_boot.obj
 
-!/发布包/AT-V2.exe
-!/发布包/atl_a3_font.obj
-!/发布包/atl_aui3.obj
-!/发布包/atl_aui3_backends.dll
-!/发布包/atl_aui3_selftest.exe
-!/发布包/atl_gl.obj
-!/发布包/atl_lib.obj
-!/发布包/atl_rt.obj
-!/发布包/atl_ui.obj
-!/发布包/atl_vk.obj
-!/发布包/runtime.obj
-!/发布包/工具/rcedit.exe
+/发布包/
+/发布包.zip
+/Atlanage-Windows-x64.zip
