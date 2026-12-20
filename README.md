@@ -1,19 +1,19 @@
 # Atlanage 编译器
 
-Windows x64。从 [Releases](https://github.com/wc772/atlanage/releases/latest) 下载 `Atlanage-Windows-x64.zip`，内含编译器、运行时、标准库和示例。
+[下载 Windows x64 版](https://github.com/wc772/atlanage/releases/latest) · [Atlanage的使用文档~](Atlanage的使用文档~.md) · [编译参数](Atlanage的使用文档~.md#编译器功能与参数) · [标准库](Atlanage的使用文档~.md#标准库)
 
-[Atlanage的使用文档~](Atlanage的使用文档~.md) · [语言示例](Atlanage的使用文档~.md#基础关键字专区) · [编译参数](Atlanage的使用文档~.md#编译器功能与参数) · [标准库](Atlanage的使用文档~.md#标准库)
-
-## 编译与运行
-
-解压后，在 `AT-V2.exe` 所在目录打开 PowerShell：
+下载 `Atlanage-Windows-x64.zip`，解压后在 `AT-V2.exe` 所在目录打开 PowerShell：
 
 ```powershell
 .\AT-V2.exe -exe 示例/新语法.at
 .\示例\新语法.exe
 ```
 
-窗口构建、输入和并行计算示例见压缩包内的 `README.md`。
+| 主题 | 说明 |
+| --- | --- |
+| 语言 | [关键字](Atlanage的使用文档~.md#基础关键字专区) · [示例](示例/) · [编译与调度](docs/编译与调度.md) |
+| 窗口与外部接口 | [AUI3 示例](示例/AUI3/README.md) · [控件与绘图](docs/AUI3.md) · [DLL 指南](docs/DLL指南.md) |
+| 运行时 | [内存管理](engineering/AMM.md) · [运行时接口](self-hosted/atl_rt_SPEC.md) · [第三方组件](third_party/NOTICE.md) |
 
 ## 源码与测试
 
@@ -21,7 +21,7 @@ Windows x64。从 [Releases](https://github.com/wc772/atlanage/releases/latest) 
 | --- | --- |
 | [self-hosted](self-hosted/) | [编译器入口](self-hosted/atlv1.at)、[运行时](self-hosted/atl_rt.at)和代码生成器 |
 | [标准库](标准库/) | 基础库、并行计算和 AUI3 |
-| [测试](测试/) | 语言、运行时和窗口用例 |
+| [测试](测试/) | [编译器、DLL 和 AUI3 测试](测试/README.md) |
 | [tests_engineering](tests_engineering/) | 构建、依赖和回归测试 |
 | [engineering](engineering/) | 自举、运行时构建和验证脚本 |
 

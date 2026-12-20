@@ -1,21 +1,10 @@
 # Atlanage DLL 接口
 
-目标平台：Windows x64（PE32+）。测试脚本位于编译器源码目录的 `测试/dll/`。
+Windows x64（PE32+）。首个示例见[导出](../Atlanage的使用文档~.md#导出)。
 
-```powershell
-python 测试/dll/test_phase1.py   # DLL 直出 / 导出表 / 重定位 / 动态加载
-python 测试/dll/test_phase2.py   # 系统.调用C / 浮点 / 变参 / 自动代理
-python 测试/dll/test_phase2b.py  # C结构 / 按值 ABI / 导出侧结构体与变参
-python 测试/dll/test_phase3.py   # 钩子引擎 + x64 指令解码语料
-python 测试/dll/test_phase4.py   # 系统.卸载库 / 反复加载卸载 / 无残留线程
-```
+## 生成 DLL
 
-## 1. 直出 DLL
-
-```powershell
-AT-V2.exe -dll 源.at                 # 生成 源.dll
-AT-V2.exe -dll 源.at -out=目标.dll   # 指定输出
-```
+指定输出文件：`.\AT-V2.exe -dll 源.at -out=目标.dll`。
 
 生成的 DLL 具备：PE32+ DLL 标志、`DllMain`、导出目录（名称表 + 序号表）、
 基址重定位表（`DYNAMIC_BASE`，可被强制重定位到任意基址）。
@@ -24,7 +13,7 @@ AT-V2.exe -dll 源.at -out=目标.dll   # 指定输出
 顶层 AT 代码在后台线程运行；导出调用会等待初始化事件（超时 30s 返回失败）。
 导出默认走临界区串行执行，`并发=真` 可关掉该锁。
 
-## 2. 导出与转发
+## 导出与转发
 
 ```at
 // 按名导出；签名决定 Win64 ABI 编组（整数/指针/浮点/字符串/变参）
@@ -47,15 +36,15 @@ AT-V2.exe -dll 源.at -out=目标.dll   # 指定输出
 `void`、`C结构名`、`C结构名*`。按值结构体支持 8B/16B INTEGER/SSE、
 混合八字节分类和 >16B 隐藏返回指针；`T[N]` 在 C 签名中按指针传递。
 
-自动代理（扫描原 DLL 导出表，未覆盖的导出自动生成转发，含仅序号导出与序号继承）：
+自动代理（扫描原 DLL 导出表，为未覆盖的导出生成转发，保留原序号）：
 
 ```powershell
-AT-V2.exe -dll -proxy=原DLL.dll 代理.at -out=代理.dll
+.\AT-V2.exe -dll -proxy=原DLL.dll 代理.at -out=代理.dll
 ```
 
-要求：原 DLL 已改名，且不能与输出同名（否则会变成自转发）。
+原 DLL 与输出文件同名会导致自转发。生成代理前先重命名原 DLL。
 
-## 3. 动态加载与调用
+## 动态加载与调用
 
 ```at
 设 库 = 系统.加载库("user32.dll");            // LoadLibraryA → 句柄
@@ -70,7 +59,7 @@ AT-V2.exe -dll -proxy=原DLL.dll 代理.at -out=代理.dll
 系统.卸载库(库);                               // FreeLibrary
 ```
 
-`系统.调用C` 的调用约定要点（均已验收）：
+`系统.调用C` 的调用约定：
 
 * 前 4 个参数按位置使用 `RCX/XMM0`、`RDX/XMM1`、`R8/XMM2`、`R9/XMM3`，
   第 5 个起全部进栈；调用前预留 32 字节阴影空间。
@@ -81,7 +70,7 @@ AT-V2.exe -dll -proxy=原DLL.dll 代理.at -out=代理.dll
 * 未捕获异常在 DLL 导出边界转成失败返回，不会杀宿主进程；DLL 内不调用
   `ExitProcess`。
 
-## 4. 钩子（标准库 `标准库/钩子.at`）
+## 钩子（标准库 `标准库/钩子.at`）
 
 ```at
 引用.文件("标准库/钩子.at");
@@ -105,10 +94,10 @@ AT-V2.exe -dll -proxy=原DLL.dll 代理.at -out=代理.dll
 * 跳转目标在目标 ±2GB 内分配 relay 页中转（`jmp qword ptr [rip+0]` + 绝对地址），
   保证 64 位任意地址可达；分配不到且空间不足时默认拒装。
 * 前导指令复制到 trampoline，修正 RIP-relative 与相对分支位移；
-  相对分支溢出、解码失败等默认拒装，`钩子.强制安装` 可绕过（后果自负）。
+  相对分支溢出、解码失败等默认拒装，`钩子.强制安装` 可绕过。
 * 所有写入都经 `VirtualProtect` 临时改可写再恢复；卸载会还原原始字节。
 
-## 5. 边界与已知限制
+## 边界与已知限制
 
 * 仅 x64；不提供 x86 / 反作弊 / ACG 绕过。
 * 手工导出名限 ASCII，`导出转发` 目标为 `目标.dll!函数` 或 `!序号`。
@@ -119,7 +108,7 @@ AT-V2.exe -dll -proxy=原DLL.dll 代理.at -out=代理.dll
 * EVEX / XOP 只覆盖基础形式；无法安全重定位或解码的指令默认拒装，
   `钩子.强制安装` 可绕过但由调用者承担风险。
 
-## 6. f32、类型化函数与显式整数语义
+## f32、类型化函数与显式整数语义
 
 普通函数支持可选参数和返回类型，旧的无类型声明继续兼容：
 
@@ -156,11 +145,4 @@ AT 内部调用导出函数时使用相同的参数和返回值语义。
 从单精度位(bits);     // u32 位模式还原 f32
 ```
 
-`整数(浮点值)` 现在也采用 Java 风格 i32 饱和转换。`-c` 是 `-obj` 的编译别名，
-现有 `-link` 仍可显式接收多个 obj。
-
-专项回归：
-
-```powershell
-python 测试/dll/test_fixes.py
-```
+`整数(浮点值)` 采用 i32 饱和转换。目标文件的生成与链接见[汇编与链接](../Atlanage的使用文档~.md#汇编与链接)。
