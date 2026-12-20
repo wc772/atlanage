@@ -30,11 +30,10 @@ class Case:
 
 	@property
 	def source(self):
-		base = ROOT / ('_verify_eng' if self.name in LEGACY else 'engineering/cases/amm')
+		base = ROOT / 'engineering/cases/amm'
 		return base / (self.name + '.at')
 
 
-LEGACY = {'mm_region_bench', 'arc_selftest', 'arc6_auto_cycle'}
 DENIED = {'commit_denied', 'auto_denied'}
 CASES = (
 	Case('automatic', ('mixed=45001950000',), max_mib=64, loops=1),
@@ -55,6 +54,7 @@ CASES = (
 						'nested=2110464,0', 'kept=2110464,2000210,51330816'),
 		 max_mib=144, loops=0, disable_auto=True),
 	Case('auto_text', ('text=100000,1xxxx', 'stats=100000,0'), max_mib=64, loops=2),
+	Case('text_buffers', ('中文',), pauses=256, max_mib=64),
 	Case('escape', ('caught=异常2', 'return=返回2', 'after=末尾3,全局3', 'stored=保留0,保留1,保留3',
 					'capture=任务0,任务3'), loops=0),
 	Case('auto_unwind', ('sum=500500', 'stats=1002,0', 'caught', 'task=500500', 'forwarded'), loops=2),

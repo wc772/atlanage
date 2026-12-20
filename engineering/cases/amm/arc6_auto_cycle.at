@@ -1,0 +1,6 @@
+// 引用释放达到阈值时自动触发环回收。
+外部("atl_arc_selftest6") 声明 ARC自检6() -> i64;
+
+设 r = ARC自检6();
+打印("arc6=" + r);
+如果(r == 1){ 打印("ARC6_AUTO_OK"); } 否则 { 打印("ARC6_AUTO_NO_TRIGGER"); };

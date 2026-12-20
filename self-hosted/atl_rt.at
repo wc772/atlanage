@@ -2047,7 +2047,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2107,7 +2107,7 @@
     汇编("add rax, [rbp - 88]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 32]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2669,7 +2669,7 @@
     汇编("add rax, [rbp - 64]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 72]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2680,7 +2680,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2755,7 +2755,7 @@
     汇编("add rax, [rbp - 56]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 64]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rcx, [rbp - 16]");
     汇编("mov rdx, rax");
     汇编("sub rsp, 32");
@@ -2791,7 +2791,7 @@
     汇编("add rax, [rbp - 56]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 64]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rcx, [rbp - 16]");
     汇编("mov rdx, rax");
     汇编("sub rsp, 32");
@@ -2839,7 +2839,7 @@
     汇编("add rax, [rbp - 32]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 40]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2850,7 +2850,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2906,7 +2906,7 @@
     汇编("add rax, [rbp - 24]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 32]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2917,7 +2917,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2973,7 +2973,7 @@
     汇编("add rax, [rbp - 24]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 32]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -2984,7 +2984,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -3140,7 +3140,7 @@
     汇编("add rax, [rbp - 104]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 96]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -3151,7 +3151,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -3229,7 +3229,7 @@
     汇编("add rax, [rbp - 72]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 80]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rcx, [rbp - 48]");
     汇编("mov rdx, rax");
     汇编("sub rsp, 32");
@@ -3377,7 +3377,7 @@
     汇编("add rax, [rbp - 48]");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 56]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -3388,7 +3388,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -3461,7 +3461,7 @@
     汇编("sub rax, 1");
     汇编("mov byte [rax], 0");
     汇编("mov rcx, [rbp - 56]");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -3472,7 +3472,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
@@ -3630,7 +3630,7 @@
     汇编("call atl_strdup");
     汇编("add rsp, 32");
     汇编("mov rcx, rax");
-    汇编("call rt_str_obj");
+    汇编("call atl_str_take");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");

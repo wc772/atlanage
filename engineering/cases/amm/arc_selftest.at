@@ -1,0 +1,24 @@
+// 引用计数、容器写入和环回收。
+外部("atl_arc_selftest") 声明 ARC自检() -> i64;
+外部("atl_arc_selftest2") 声明 ARC自检2() -> i64;
+外部("atl_arc_stats") 声明 ARC统计(i: i64) -> i64;
+外部("rt_mm_stats") 声明 内存统计(i: i64) -> i64;
+外部("atl_arc_selftest3") 声明 ARC自检3() -> i64;
+外部("atl_arc_selftest4") 声明 ARC自检4() -> i64;
+外部("atl_arc_selftest5") 声明 ARC自检5() -> i64;
+外部("rt_mm_cycle_stats") 声明 环收集统计(i: i64) -> i64;
+设 r = ARC自检();
+打印("arc=" + r);
+打印("retains=" + ARC统计(0));
+打印("releases=" + ARC统计(1));
+打印("zero=" + ARC统计(2));
+打印("arc2=" + ARC自检2());
+打印("arc3=" + ARC自检3());
+打印("arc4=" + ARC自检4());
+打印("arc5=" + ARC自检5());
+打印("环收集次数=" + 环收集统计(0));
+打印("环已收=" + 环收集统计(1));
+打印("环工作量=" + 环收集统计(2));
+打印("升级次数=" + 内存统计(0));
+打印("已排水=" + 内存统计(1));
+打印("ARC_STAGE1_OK");
