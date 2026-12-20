@@ -71,6 +71,7 @@
 外部("atl_a3_pixels") 声明 __a3_pixels(窗口: i64, 地址: i64, 上限: i64) -> i64;
 外部("atl_a3_screenshot") 声明 __a3_screenshot(窗口: i64, 路径: s) -> i64;
 外部("atl_a3_image_load") 声明 __a3_image_load(路径: s) -> i64;
+外部("atl_a3_image_bgra") 声明 __a3_image_bgra(句柄: i64, 长: i64, 宽: i64, 地址: i64, 字节数: i64) -> i64;
 外部("atl_a3_image_size") 声明 __a3_image_size(句柄: i64) -> i64;
 外部("atl_a3_image_draw") 声明 __a3_image_draw(窗口: i64, 句柄: i64, x: i64, y: i64, 长: i64, 宽: i64, 透明度: i64, 圆角: i64) -> i64;
 外部("atl_a3_image_draw_frame") 声明 __a3_image_draw_frame(窗口: i64, 句柄: i64, 帧: i64, x: i64, y: i64, 长: i64, 宽: i64, 透明度: i64, 圆角: i64) -> i64;

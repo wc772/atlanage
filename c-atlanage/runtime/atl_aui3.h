@@ -368,6 +368,7 @@ int64_t a3_screenshot(int64_t win, const char* path);
 
 // 图片
 int64_t a3_image_load(const char* path);
+int64_t a3_image_bgra(int64_t img, int64_t w, int64_t h, int64_t addr, int64_t bytes);
 int64_t a3_image_size(int64_t h);
 int64_t a3_image_draw(int64_t win, int64_t img, int64_t x, int64_t y, int64_t w, int64_t h, int64_t alpha, int64_t radius);
 int64_t a3_image_free(int64_t img);

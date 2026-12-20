@@ -1,5 +1,7 @@
 # Atlanage 编译器
 
+[MIT 许可证](LICENSE) · [第三方许可](third_party/NOTICE.md)
+
 [下载 Windows x64 版](https://github.com/wc772/atlanage/releases/latest) · [Atlanage的使用文档~](Atlanage的使用文档~.md) · [编译参数](Atlanage的使用文档~.md#编译器功能与参数) · [标准库](Atlanage的使用文档~.md#标准库)
 
 下载 `Atlanage-Windows-x64.zip`，解压后在 `AT-V2.exe` 所在目录打开 PowerShell：

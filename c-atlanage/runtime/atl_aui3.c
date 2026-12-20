@@ -5497,6 +5497,40 @@ int64_t a3_image_load(const char* path) {
     return free_slot + 1;
 }
 
+// a3_pixels 输出自上而下的 BGRA。句柄为 0 时创建图片，后续帧复用同尺寸的像素区。
+int64_t a3_image_bgra(int64_t img, int64_t w, int64_t h, int64_t addr, int64_t bytes) {
+    int slot;
+    A3Image* im;
+    const unsigned char* src = (const unsigned char*)(intptr_t)addr;
+    if (!src || w < 1 || h < 1 || w > 4096 || h > 4096 || bytes < w*h*4) return -1;
+    if (img == 0) {
+        for (slot = 0; slot < A3_MAX_IMAGES && g_a3_images[slot].used; ++slot) {}
+        if (slot == A3_MAX_IMAGES) return -1;
+        im = &g_a3_images[slot];
+        im->rgba = (unsigned char*)a3_alloc((size_t)(w*h*4));
+        if (!im->rgba) return -1;
+        im->used = 1;
+        im->w = (int)w;
+        im->h = (int)h;
+        im->frame_count = 1;
+        im->bytes = w*h*4;
+        a3_image_cache_add(slot, im->bytes);
+    } else {
+        if (img < 1 || img > A3_MAX_IMAGES) return -1;
+        slot = (int)img - 1;
+        im = &g_a3_images[slot];
+        if (!im->used || im->path[0] || im->w != w || im->h != h || !im->rgba) return -1;
+        im->tick = ++g_img_tick;
+    }
+    for (size_t i = 0; i < (size_t)im->bytes; i += 4) {
+        im->rgba[i] = src[i+2];
+        im->rgba[i+1] = src[i+1];
+        im->rgba[i+2] = src[i];
+        im->rgba[i+3] = src[i+3];
+    }
+    return slot + 1;
+}
+
 int64_t a3_image_frame_count(int64_t h) {
     int i = (int)h - 1;
     if (i < 0 || i >= A3_MAX_IMAGES || !g_a3_images[i].used) return 0;
@@ -5906,6 +5940,9 @@ long long atl_a3_pixels(long long win, long long addr, long long max) { return a
 long long atl_a3_screenshot(long long win, AtlObj* path) { return a3_screenshot(win, a3w_str(path)); }
 
 long long atl_a3_image_load(AtlObj* path) { return a3_image_load(a3w_str(path)); }
+long long atl_a3_image_bgra(long long img, long long w, long long h, long long addr, long long bytes) {
+    return a3_image_bgra(img,w,h,addr,bytes);
+}
 long long atl_a3_image_size(long long h) { return a3_image_size(h); }
 long long atl_a3_image_draw(long long win, long long img, long long x, long long y, long long w, long long h, long long a, long long r) { return a3_image_draw(win, img, x, y, w, h, a, r); }
 long long atl_a3_image_draw_frame(long long win, long long img, long long frame, long long x, long long y, long long w, long long h, long long a, long long r) { return a3_image_draw_frame(win, img, frame, x, y, w, h, a, r); }

@@ -64,6 +64,21 @@ int main(void) {
         expect(a3_read_pixel(w, 0, 47) == 0x00FF00, "y-up: green at y=47");
         expect(a3_read_pixel(w, 0, 0) == 0, "y-up: black at y=0");
 
+        {
+            uint32_t frame[] = {0xff123456, 0xffff0000, 0xff0000ff, 0xffabcdef};
+            int64_t addr = (int64_t)(intptr_t)frame, before = a3_image_cache_bytes();
+            int64_t img = a3_image_bgra(0, 2, 2, addr, sizeof(frame));
+            expect(img > 0 && a3_image_bgra(img, 2, 2, addr, 15) < 0, "BGRA buffer bounds");
+            expect(a3_image_bgra(img, 1, 4, addr, 16) < 0, "BGRA dimensions");
+            a3_image_draw(w, img, 0, 0, 2, 2, 255, 0);
+            expect(a3_read_pixel(w, 0, 1) == 0x123456 && a3_read_pixel(w, 0, 0) == 0x0000ff, "BGRA orientation");
+            frame[0] = 0xffedabcd;
+            expect(a3_image_bgra(img, 2, 2, addr, 16) == img && a3_image_cache_bytes() == before+16, "reuse BGRA storage");
+            a3_image_draw(w, img, 0, 0, 2, 2, 255, 0);
+            expect(a3_read_pixel(w, 0, 1) == 0xedabcd, "updated frame");
+            expect(a3_image_free(img) && a3_image_cache_bytes() == before, "release BGRA storage");
+        }
+
         // alpha
         a3_clear(w, 0, 255);
         a3_fill_rect(w, 0, 0, 8, 8, 0xFF0000, 128);
