@@ -1,3 +1,4 @@
+"""定期回收 Windows 构建进程中闲置的工作集页面。"""
 import ctypes
 from ctypes import wintypes
 import os
@@ -5,10 +6,12 @@ import subprocess
 import tempfile
 import time
 
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PROCESS_SET_QUOTA = 0x0100
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TRIM_INTERVAL = 0.1
+
 
 def _open_process(pid):
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -17,8 +20,13 @@ def _open_process(pid):
     return k32.OpenProcess(
         PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
 
-def run_trimmed(argv, stdout, cwd=None, timeout=1800, env=None):
 
+def run_trimmed(argv, stdout, cwd=None, timeout=1800, env=None):
+    """Run argv and periodically trim its working set.
+
+    Returns a CompletedProcess-compatible object.  stderr is captured in a
+    temporary file so a full compiler diagnostic stream cannot deadlock.
+    """
     if os.name != "nt" or os.environ.get("ATL_TRIM_DISABLE") == "1":
         r = subprocess.run(
             argv, cwd=cwd or ROOT, stdout=stdout, stderr=subprocess.PIPE,

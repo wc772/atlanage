@@ -1,0 +1,1847 @@
+// 寄存器式中间表示。模块包含函数、基本块、指令和虚拟寄存器。
+
+// 常量
+// 操作数标记值：不用 -1
+设 IR_NONE = 65535;
+
+// 值类型（IR 层的类型标记；与运行时 tag 解耦）
+设 IRT_VOID = 0;
+设 IRT_INT = 1;
+设 IRT_FP = 2;
+设 IRT_BOX = 3;      // 装箱值（指向池/堆对象）
+设 IRT_PTR = 4;      // 裸指针（缓冲、字段数组…）
+
+// Alloc 的种类
+设 IRK_STACK = 0;    // 栈分配（逃逸分析证明不逃逸）
+设 IRK_GCHEAP = 1;   // 池分配区（盒）
+设 IRK_BIGHEAP = 2;  // 大堆（缓冲/数组/实例数据）
+
+// 调用约定
+设 IRCC_EXTERN = 0;  // 外部 ABI（Windows x64，冻结）
+设 IRCC_INTERNAL = 1;// IR 内部约定（由寄存器分配器决定）
+
+// 运行时符号（发射器硬编码引用的那些；必须同步进 extern 表，见 atl_ir_emit.at 收集外部符号）
+设 IR_SYM_MALLOC = "atl_malloc";   // alloc 的堆路径
+
+// 物理寄存器池（1.7b）：只列 callee-saved。
+// 详见 IrFunc.分配寄存器() 的注释——caller-saved 目前是发射器的临时寄存器。
+设 IR_REGS_CALLEE = ["rbx", "rsi", "rdi", "r12", "r13", "r14", "r15"];
+
+// 序言参数槽个数（Windows x64 整型前 4 个：rcx/rdx/r8/r9）。
+设 IR_NARG_SLOTS = 4;
+
+// GC 四参数（1.8a）：gc = [启用, 程度, 广度, 策略]
+//   启用 0/1    ：0 = 安全点不发任何 GC 代码（只留根图数据表与注释）
+//   程度 N>=1   ：本函数内第 k 个安全点（k 从 0 起）在 k % N == 0 时生效
+//   广度 0/1    ：0 = 保守（rcx 置 0，运行时自行保守扫栈）
+//                 1 = 精确（rcx = 该安全点的根图地址）
+//   策略 0/1/2  ：0 = 不动作；1 = 登记（rcx 存入全局 __ir_gc_curmap）；
+//                 2 = 立即收集（call atl_gc_collect）
+// 默认全关（启用=0），因此不发任何 GC 代码，与 1.7c 之前的产物一致。
+设 IR_GC_OFF = [0, 1, 1, 0];
+设 IR_GC_IDX_ENABLE = 0;
+设 IR_GC_IDX_DEGREE = 1;
+设 IR_GC_IDX_BREADTH = 2;
+设 IR_GC_IDX_STRATEGY = 3;
+设 IR_GC_CURMAP = "__ir_gc_curmap";   // 策略=1 时的"当前根图"全局槽
+设 IR_SYM_GC_COLLECT = "atl_gc_collect";
+
+声明 列表含(lst, s){
+    设 i = 0;
+    假如(i < lst.长度()){
+        如果(lst[i] == s){
+            返回值 1;
+        };
+        i = i + 1;
+    };
+    返回值 0;
+};
+
+声明 同集合(a, b){
+    如果(a.长度() != b.长度()){
+        返回值 0;
+    };
+    设 i = 0;
+    假如(i < a.长度()){
+        如果(列表含(b, a[i]) == 0){
+            返回值 0;
+        };
+        i = i + 1;
+    };
+    返回值 1;
+};
+
+// 指令名表（下标即 op_id；文本里用名字，双向可查）
+设 IR_OP_NAMES = [
+    "alloc",      // 0  alloc vD size kind
+    "free",       // 1  free vS
+    "mov",        // 2  mov vD vS
+    "load",       // 3  load vD vS off        (vS 是地址/对象)
+    "store",      // 4  store vD off vS       (vD 是地址/对象, vS 是值)
+    "lea",        // 5  lea vD sym
+    "add",        // 6  add vD vA vB
+    "sub",        // 7  sub vD vA vB
+    "mul",        // 8  mul vD vA vB
+    "div",        // 9  div vD vA vB
+    "and",        // 10 and vD vA vB
+    "or",         // 11 or  vD vA vB
+    "xor",        // 12 xor vD vA vB
+    "shl",        // 13 shl vD vA imm
+    "shr",        // 14 shr vD vA imm
+    "cmp",        // 15 cmp vD vA vB          (写条件码到 vD)
+    "jmp",        // 16 jmp Bn
+    "jz",         // 17 jz  vS Bn
+    "jnz",        // 18 jnz vS Bn
+    "call",       // 19 call vD sym nargs cc  (参数在 vD+1..；见发调用)
+    "ret",        // 20 ret vS                (vS<0 表示无返回值)
+    "safepoint",  // 21 safepoint rootset     (根集见 Fun.根集登记)
+    "label",      // 22 label Bn              (块首标记, 便于文本解析)
+    "const",      // 23 const vD imm          (装载立即数)
+];
+
+声明 ir_op_id(name){
+    设 i = 0;
+    假如(i < IR_OP_NAMES.长度()){
+        如果(IR_OP_NAMES[i] == name){
+            返回值 i;
+        };
+        i = i + 1;
+    };
+    返回值 -1;
+};
+
+声明 ir_is_binary(op){
+    如果(op == "add" || op == "sub" || op == "mul" || op == "div"){
+        返回值 1;
+    };
+    如果(op == "and" || op == "or" || op == "xor" || op == "cmp"){
+        返回值 1;
+    };
+    返回值 0;
+};
+
+// 指令
+类 IrInst {
+公开:
+    设 op 存在;       // 指令名（见 IR_OP_NAMES）
+    设 dst 存在;      // 目标虚拟寄存器（-1 = 无）
+    设 src 存在;      // 第一源（-1 = 无）
+    设 src2 存在;     // 第二源（-1 = 无）
+    设 imm 存在;      // 立即数 / 偏移 / nargs / size
+    设 kind 存在;     // Alloc 种类 或 调用约定
+    设 target 存在;   // 目标块号（跳转类，-1 = 无）
+    设 sym 存在;      // 符号名（lea/call）
+    设 roots 存在;    // Safepoint 根图：活跃根的 vreg 列表（-O0 下 vreg 即栈槽）
+    设 args 存在;     // SSA 调用点的逐槽实参（空 = 仍用 src 起的连续区间）
+    构造(){
+        op = "nop";
+        dst = IR_NONE;
+        src = IR_NONE;
+        src2 = IR_NONE;
+        imm = 0;
+        kind = IR_NONE;
+        target = IR_NONE;
+        sym = "";
+        roots = [];
+        args = [];
+    };
+    声明 文本(){
+        设 s = op;
+        如果(dst != IR_NONE){
+            s = s + " v" + dst;
+        };
+        如果(op == "store"){
+            // store vD off vS
+            设 t = op + " v" + dst + " " + imm + " v" + src;
+            返回值 t;
+        };
+如果(op == "call"){
+            // dst 可为 IR_NONE（不接收返回值）；kind 用助记符而非裸数字
+            设 cs = op;
+            如果(dst != IR_NONE){
+                cs = cs + " v" + dst;
+            };
+            设 ck = "extern";
+            如果(kind == IRCC_INTERNAL){
+                ck = "internal";
+            };
+            设 at = "";
+            如果(args.长度() > 0){
+                at = " [";
+                设 ai = 0;
+                假如(ai < args.长度()){
+                    如果(ai > 0){ at = at + ","; };
+                    at = at + "v" + args[ai];
+                    ai = ai + 1;
+                };
+                at = at + "]";
+            };
+            返回值 cs + " " + sym + " nargs=" + imm + " " + ck + at;
+        };
+        如果(op == "jmp"){
+            返回值 op + " B" + target;
+        };
+        如果(op == "jz" || op == "jnz"){
+            返回值 op + " v" + src + " B" + target;
+        };
+        如果(op == "alloc"){
+            返回值 op + " v" + dst + " " + imm + " " + kind;
+        };
+        如果(op == "label"){
+            返回值 op + " B" + target;
+        };
+        如果(op == "phi"){
+            设 ps = op + " v" + dst + " v" + src;
+            设 pi = 0;
+            假如(pi < roots.长度()){
+                设 pair = roots[pi];
+                如果(pair.长度() >= 2){
+                    ps = ps + " B" + pair[0] + "=v" + pair[1];
+                };
+                pi = pi + 1;
+            };
+            返回值 ps;
+        };
+        如果(op == "safepoint"){
+            // 根图：nroots（可能为 0，须显式打出）+ 各根 vreg。
+            设 ss = op + " nroots=" + imm;
+            设 ri = 0;
+            假如(ri < roots.长度()){
+                ss = ss + " v" + roots[ri];
+                ri = ri + 1;
+            };
+            返回值 ss;
+        };
+        如果(op == "const"){
+            返回值 op + " v" + dst + " " + imm;
+        };
+        // 通用尾缀：只在"确实存在该操作数"时打印。
+        如果(src != IR_NONE){
+            s = s + " v" + src;
+        };
+        如果(src2 != IR_NONE){
+            s = s + " v" + src2;
+        };
+        如果(imm != 0){
+            s = s + " " + imm;
+        };
+        如果(sym != ""){
+            s = s + " " + sym;
+        };
+        返回值 s;
+    };
+};
+
+// 函数（含 CFG 与根集登记）
+类 IrFunc {
+公开:
+    设 name 存在;
+    设 blocks 存在;      // blocks[i] = ArrayList<IrInst>
+    设 入口参数数 存在; // 包括隐式 this。手工构造的旧 IR 以 -1 表示未知。
+	设 nvregs 存在;      // 虚拟寄存器总数（供寄存器分配器算干涉图）
+    设 exits 存在;       // 出口块号列表
+    设 safepoints 存在;  // 安全点列表：每项 [块号, 根vreg列表]
+    设 allocs 存在;      // 分配点列表：每项 [块号, vreg, size, kind]
+    设 calls 存在;       // 调用点列表：每项 [块号, vreg, sym, nargs, cc]
+    设 strlits 存在;     // 本函数用到的字符串字面量：每项 [符号, 文本]
+    构造(){
+        name = "";
+        blocks = [];
+        nvregs = 0;
+        入口参数数 = -1;
+        exits = [];
+        safepoints = [];
+        allocs = [];
+        calls = [];
+        strlits = [];
+    };
+
+    声明 建块(){
+        blocks.添加([]);
+        返回值 blocks.长度() - 1;
+    };
+    声明 块数(){
+        返回值 blocks.长度();
+    };
+    声明 新虚拟寄存器(){
+        设 v = nvregs;
+        nvregs = nvregs + 1;
+        返回值 v;
+    };
+
+    // 字符串字面量登记（按文本去重），返回它的符号名。
+    声明 字符串符号(s){
+        设 i = 0;
+        假如(i < strlits.长度()){
+            设 ent = strlits[i];
+            如果(ent[1] == s){ 返回值 ent[0]; };
+            i = i + 1;
+        };
+        设 sym = "__ir_str_" + name + "_" + strlits.长度();
+        strlits.添加([sym, s]);
+        返回值 sym;
+    };
+
+    // 发指令（返回该指令所在块号）
+
+    // 三类关键指令
+
+    // 文本序列化
+    声明 转文本(){
+        设 sb = 创建 StringBuffer();
+        sb.追加("func " + name + " nv=" + nvregs + " {");
+        sb.追加换行();
+        设 i = 0;
+        假如(i < blocks.长度()){
+            sb.追加("  B" + i + ":");
+            如果(是出口(i)){
+                sb.追加("  ; exit");
+            };
+            sb.追加换行();
+            设 j = 0;
+            假如(j < blocks[i].长度()){
+                sb.追加("    " + blocks[i][j].文本());
+                sb.追加换行();
+                j = j + 1;
+            };
+            i = i + 1;
+        };
+        sb.追加("}");
+        sb.追加换行();
+        返回值 sb.构建();
+    };
+    声明 是出口(b){
+        设 k = 0;
+        假如(k < exits.长度()){
+            如果(exits[k] == b){
+                返回值 1;
+            };
+            k = k + 1;
+        };
+        返回值 0;
+    };
+
+    // 校验() 与 活跃分析() 共用，避免两处各写一份而漂移。
+    声明 后继表(){
+        设 succ = [];
+        设 bi = 0;
+        假如(bi < blocks.长度()){
+            succ.添加([]);
+            bi = bi + 1;
+        };
+        bi = 0;
+        假如(bi < blocks.长度()){
+            设 lst = blocks[bi];
+            设 has_term = 0;
+            设 lj = 0;
+            假如(lj < lst.长度()){
+                设 insj = lst[lj];
+                如果(insj.op == "jmp"){
+                    has_term = 1;
+                    如果(insj.target >= 0 && insj.target < blocks.长度() && 列表含(succ[bi], insj.target) == 0){
+                        succ[bi].添加(insj.target);
+                    };
+                };
+                如果(insj.op == "jz" || insj.op == "jnz"){
+                    // 条件指令后若还有显式 jmp，假边由它指定；只有块尾才能自然落空。
+                    如果(insj.target >= 0 && insj.target < blocks.长度() && 列表含(succ[bi], insj.target) == 0){
+                        succ[bi].添加(insj.target);
+                    };
+                };
+                如果(insj.op == "ret"){
+                    has_term = 1;
+                };
+                lj = lj + 1;
+            };
+            如果(has_term == 0){
+                如果(bi + 1 < blocks.长度() && 列表含(succ[bi], bi + 1) == 0){
+                    succ[bi].添加(bi + 1);
+                };
+            };
+            bi = bi + 1;
+        };
+        返回值 succ;
+    };
+
+    // 前驱表（由后继表反向建）
+    声明 前驱表(succ){
+        设 n = blocks.长度();
+        设 pred = [];
+        设 i = 0;
+        假如(i < n){
+            pred.添加([]);
+            i = i + 1;
+        };
+        i = 0;
+        假如(i < n){
+            设 j = 0;
+            假如(j < succ[i].长度()){
+                设 t = succ[i][j];
+                如果(t >= 0 && t < n){ pred[t].添加(i); };
+                j = j + 1;
+            };
+            i = i + 1;
+        };
+        返回值 pred;
+    };
+
+    // 支配集合（迭代到不动点；entry=0）
+    声明 支配表(){
+        设 n = blocks.长度();
+        设 dom = [];
+        设 i = 0;
+        假如(i < n){ dom.添加([]); i = i + 1; };
+        如果(n == 0){ 返回值 dom; };
+        设 succ = 后继表();
+        设 pred = 前驱表(succ);
+        i = 0;
+        假如(i < n){
+            如果(i == 0){
+                dom[0].添加(0);
+            }否则{
+                设 k = 0;
+                假如(k < n){ dom[i].添加(k); k = k + 1; };
+            };
+            i = i + 1;
+        };
+        设 changed = 1;
+        设 iter = 0;
+        假如(changed == 1 && iter < 200){
+            changed = 0;
+            iter = iter + 1;
+            设 bi = 1;
+            假如(bi < n){
+                设 newset = [];
+                如果(pred[bi].长度() > 0){
+                    设 first = pred[bi][0];
+                    设 k0 = 0;
+                    假如(k0 < dom[first].长度()){
+                        newset.添加(dom[first][k0]);
+                        k0 = k0 + 1;
+                    };
+                    设 pi = 1;
+                    假如(pi < pred[bi].长度()){
+                        设 p = pred[bi][pi];
+                        设 keep = [];
+                        设 k1 = 0;
+                        假如(k1 < newset.长度()){
+                            如果(列表含(dom[p], newset[k1]) == 1){ keep.添加(newset[k1]); };
+                            k1 = k1 + 1;
+                        };
+                        newset = keep;
+                        pi = pi + 1;
+                    };
+                };
+                如果(列表含(newset, bi) == 0){ newset.添加(bi); };
+                如果(同集合(newset, dom[bi]) == 0){
+                    dom[bi] = newset;
+                    changed = 1;
+                };
+                bi = bi + 1;
+            };
+        };
+        返回值 dom;
+    };
+
+    // 直接支配（严格支配集中 dom 集合最大的那个）
+    声明 直接支配(){
+        设 n = blocks.长度();
+        设 dom = 支配表();
+        设 idom = [];
+        设 i = 0;
+        假如(i < n){ idom.添加(IR_NONE); i = i + 1; };
+        如果(n == 0){ 返回值 idom; };
+        idom[0] = 0;
+        i = 1;
+        假如(i < n){
+            设 best = IR_NONE;
+            设 bestlen = -1;
+            设 k = 0;
+            假如(k < dom[i].长度()){
+                设 d = dom[i][k];
+                如果(d != i && dom[d].长度() > bestlen){
+                    best = d;
+                    bestlen = dom[d].长度();
+                };
+                k = k + 1;
+            };
+            idom[i] = best;
+            i = i + 1;
+        };
+        返回值 idom;
+    };
+
+    //   DF[b] = 满足“b 支配某前驱、但不严格支配 b 本身”的节点集合。
+    //   用于 SSA 构造时决定 phi 的落点。
+    声明 支配边界(){
+        设 n = blocks.长度();
+        设 df = [];
+        设 i = 0;
+        假如(i < n){ df.添加([]); i = i + 1; };
+        如果(n == 0){ 返回值 df; };
+        设 succ = 后继表();
+        设 pred = 前驱表(succ);
+        设 idom = 直接支配();
+        设 b = 0;
+        假如(b < n){
+            如果(pred[b].长度() >= 2){
+                设 pi = 0;
+                假如(pi < pred[b].长度()){
+                    设 runner = pred[b][pi];
+                    设 guard = 0;
+                    假如(runner >= 0 && runner < n && runner != idom[b] && guard < 256){
+                        如果(列表含(df[runner], b) == 0){ df[runner].添加(b); };
+                        runner = idom[runner];
+                        guard = guard + 1;
+                    };
+                    pi = pi + 1;
+                };
+            };
+            b = b + 1;
+        };
+        返回值 df;
+    };
+
+    声明 SSA候选(){
+        设 n = blocks.长度();
+        设 out = [];
+        如果(n == 0){ 返回值 out; };
+        设 df = 支配边界();
+        // 仅在变量活跃进入的块放置 phi，避免为分支内临时量制造缺失的输入边。
+        设 live = 活跃分析();
+        设 liveIn = live[1];
+        设 defs = [];
+        设 di = 0;
+        假如(di < nvregs){ defs.添加([]); di = di + 1; };
+        di = 0;
+        假如(di < 入口参数数 && di < nvregs){ defs[di].添加(0); di = di + 1; };
+        设 bi = 0;
+        假如(bi < n){
+            设 ii = 0;
+            假如(ii < blocks[bi].长度()){
+                设 d = IR_NONE;
+                设 rw = 指令读写(blocks[bi][ii]);
+                如果(rw[1].长度() > 0){ d = rw[1][0]; };
+                如果(d >= 0 && d < nvregs && 列表含(defs[d], bi) == 0){
+                    defs[d].添加(bi);
+                };
+                ii = ii + 1;
+            };
+            bi = bi + 1;
+        };
+        设 v = 0;
+        假如(v < nvregs){
+            如果(defs[v].长度() > 1){
+                设 work = [];
+                设 seen = [];
+                设 wi = 0;
+                假如(wi < defs[v].长度()){ work.添加(defs[v][wi]); wi = wi + 1; };
+                wi = 0;
+                假如(wi < work.长度()){
+                    设 b = work[wi];
+                    设 fi = 0;
+                    假如(fi < df[b].长度()){
+                        设 d2 = df[b][fi];
+                        如果(列表含(seen, d2) == 0 && 列表含(liveIn[d2], v) == 1){
+                            seen.添加(d2);
+                            out.添加([v, d2]);
+                            work.添加(d2);
+                        };
+                        fi = fi + 1;
+                    };
+                    wi = wi + 1;
+                };
+            };
+            v = v + 1;
+        };
+        返回值 out;
+    };
+
+    // 定义编号：按块内指令顺序分配 0..ndef-1；idgrid[b][i] = 定义号（非定义为 -1）。
+    // 返回 [in, out, idgrid, defv, defblk, defidx, blockdefs]。
+    声明 定义列表(){
+        设 n = blocks.长度();
+        设 idgrid = [];
+        设 defv = [];
+        设 defblk = [];
+        设 defidx = [];
+        设 blockdefs = [];
+        设 bi = 0;
+        假如(bi < n){
+            设 row = [];
+            设 ii = 0;
+            假如(ii < blocks[bi].长度()){
+                设 d = IR_NONE;
+                设 rw = 指令读写(blocks[bi][ii]);
+                如果(rw[1].长度() > 0){ d = rw[1][0]; };
+                如果(d >= 0 && d < nvregs){
+                   设 id = defv.长度();
+                   row.添加(id);
+                   defv.添加(d);
+                   defblk.添加(bi);
+                   defidx.添加(ii);
+                }否则{
+                   row.添加(-1);
+               };
+               ii = ii + 1;
+            };
+            idgrid.添加(row);
+            // 本块定义的 vreg 集合（kill 用）
+            设 bv = [];
+            ii = 0;
+            假如(ii < row.长度()){
+                如果(row[ii] >= 0){ 设 dv = defv[row[ii]]; 如果(列表含(bv, dv) == 0){ bv.添加(dv); }; };
+                ii = ii + 1;
+            };
+            blockdefs.添加(bv);
+            bi = bi + 1;
+        };
+        返回值 [idgrid, defv, defblk, defidx, blockdefs];
+    };
+
+    声明 到达定义(){
+        设 n = blocks.长度();
+        设 dl = 定义列表();
+        设 idgrid = dl[0];
+        设 defv = dl[1];
+        设 blockdefs = dl[4];
+        设 succ = 后继表();
+        设 pred = 前驱表(succ);
+        设 in = [];
+        设 out = [];
+        设 bi = 0;
+        假如(bi < n){ in.添加([]); out.添加([]); bi = bi + 1; };
+        设 changed = 1;
+        设 iter = 0;
+        假如(changed == 1 && iter < 200){
+            changed = 0;
+            iter = iter + 1;
+            bi = 0;
+            假如(bi < n){
+                设 ni = [];
+                设 pi = 0;
+                假如(pi < pred[bi].长度()){
+                    设 p = pred[bi][pi];
+                    设 k = 0;
+                    假如(k < out[p].长度()){
+                        设 id = out[p][k];
+                        如果(列表含(ni, id) == 0){ ni.添加(id); };
+                        k = k + 1;
+                    };
+                    pi = pi + 1;
+                };
+                设 no = [];
+                设 ki = 0;
+                假如(ki < ni.长度()){
+                    设 id = ni[ki];
+                    如果(列表含(blockdefs[bi], defv[id]) == 0){ no.添加(id); };
+                    ki = ki + 1;
+                };
+                设 ii = 0;
+                假如(ii < idgrid[bi].长度()){
+                    设 id = idgrid[bi][ii];
+                    如果(id >= 0 && 列表含(no, id) == 0){ no.添加(id); };
+                    ii = ii + 1;
+                };
+                如果(同集合(in[bi], ni) == 0){ in[bi] = ni; changed = 1; };
+                如果(同集合(out[bi], no) == 0){ out[bi] = no; changed = 1; };
+                bi = bi + 1;
+            };
+        };
+        返回值 [in, out, idgrid, defv, blockdefs];
+    };
+
+    // 定义-使用链：返回 [[使用指令号, 定义号], ...]
+    声明 定义使用链(){
+        设 n = blocks.长度();
+        设 r = 到达定义();
+        设 in = r[0];
+        设 defv = r[3];
+        设 idgrid = r[2];
+        设 out = [];
+        设 bi = 0;
+        假如(bi < n){
+            设 cur = [];
+            设 k0 = 0;
+            假如(k0 < in[bi].长度()){ cur.添加(in[bi][k0]); k0 = k0 + 1; };
+            设 ii = 0;
+            假如(ii < blocks[bi].长度()){
+                设 ins = blocks[bi][ii];
+                设 ud = 指令读写(ins);
+                设 uu = ud[0];
+                设 use_id = bi * 100000 + ii;
+                设 ui = 0;
+                假如(ui < uu.长度()){
+                    设 uv = uu[ui];
+                    设 ci = 0;
+                    假如(ci < cur.长度()){
+                        如果(defv[cur[ci]] == uv){ out.添加([use_id, cur[ci]]); };
+                        ci = ci + 1;
+                    };
+                    ui = ui + 1;
+                };
+                设 di = idgrid[bi][ii];
+                如果(di >= 0){
+                    设 dv = defv[di];
+                    设 keep = [];
+                    设 cj = 0;
+                    假如(cj < cur.长度()){
+                        如果(defv[cur[cj]] != dv){ keep.添加(cur[cj]); };
+                        cj = cj + 1;
+                    };
+                    keep.添加(di);
+                    cur = keep;
+                };
+                ii = ii + 1;
+            };
+            bi = bi + 1;
+        };
+        返回值 out;
+    };
+
+    // 对每个 phi 候选 (v, block)，按前驱 p 的 OUT 集找出 v 的到达定义；
+    // 返回 [[v, block, pred, def_id], ...]（同一前驱有多条到达定义时逐条列出）。
+    声明 SSAphi(){
+        设 cands = SSA候选();
+        设 r = 到达定义();
+        设 out = r[1];
+        设 defv = r[3];
+        设 succ = 后继表();
+        设 pred = 前驱表(succ);
+        设 res = [];
+        设 ci = 0;
+        假如(ci < cands.长度()){
+            设 v = cands[ci][0];
+            设 b = cands[ci][1];
+            设 pi = 0;
+            假如(pi < pred[b].长度()){
+                设 p = pred[b][pi];
+                设 oi = 0;
+                假如(oi < out[p].长度()){
+                    设 id = out[p][oi];
+                    如果(defv[id] == v){ res.添加([v, b, p, id]); };
+                    oi = oi + 1;
+                };
+                pi = pi + 1;
+            };
+            ci = ci + 1;
+        };
+        返回值 res;
+    };
+
+    // 返回 [phis, uses, defs, operands]：
+    //   phis     = [vreg, block, new_vreg]
+    //   uses     = [block, index, old_vreg, new_vreg]
+    //   defs     = [block, index, old_vreg, new_vreg]
+    //   operands = [block, vreg, pred, new_vreg]  (phi 操作数)
+    声明 ssa重命名块(b, stacks, next, phis, uses, defs, operands, cands, children){
+        设 added = [];
+        设 ci = 0;
+        假如(ci < cands.长度()){
+            如果(cands[ci][1] == b){
+                设 v = cands[ci][0];
+                设 nv = next[0];
+                next[0] = nv + 1;
+                stacks[v].添加(nv);
+                phis.添加([v, b, nv]);
+                added.添加([v, nv]);
+            };
+            ci = ci + 1;
+        };
+        设 ii = 0;
+        假如(ii < blocks[b].长度()){
+            设 ins = blocks[b][ii];
+            设 ud = 指令读写(ins);
+            设 uu = ud[0];
+            设 ui = 0;
+            假如(ui < uu.长度()){
+                设 uv = uu[ui];
+                如果(uv >= 0 && uv < nvregs && stacks[uv].长度() > 0){
+                    uses.添加([b, ii, uv, stacks[uv].获取(stacks[uv].长度() - 1)]);
+                };
+                ui = ui + 1;
+            };
+            设 d = IR_NONE;
+            如果(ud[1].长度() > 0){ d = ud[1][0]; };
+            如果(d >= 0 && d < nvregs){
+                设 nd = next[0];
+                next[0] = nd + 1;
+                stacks[d].添加(nd);
+                defs.添加([b, ii, d, nd]);
+                added.添加([d, nd]);
+            };
+            ii = ii + 1;
+        };
+        设 succ = 后继表();
+        设 si = 0;
+        假如(si < succ[b].长度()){
+            设 sb = succ[b][si];
+            设 pj = 0;
+            假如(pj < cands.长度()){
+                如果(cands[pj][1] == sb){
+                    设 v2 = cands[pj][0];
+                    如果(stacks[v2].长度() > 0){
+                        operands.添加([sb, v2, b, stacks[v2].获取(stacks[v2].长度() - 1)]);
+                    };
+                };
+                pj = pj + 1;
+            };
+            si = si + 1;
+        };
+        设 k = 0;
+        假如(k < children[b].长度()){
+            ssa重命名块(children[b][k], stacks, next, phis, uses, defs, operands, cands, children);
+            k = k + 1;
+        };
+        设 pi = added.长度() - 1;
+        假如(pi >= 0){
+            设 av = added[pi][0];
+            如果(stacks[av].长度() > 0){ stacks[av].删除(stacks[av].长度() - 1); };
+            pi = pi - 1;
+        };
+        返回值 0;
+    };
+
+    声明 SSA参数数(){
+        设 k = 入口参数数;
+        如果(k < 0){ k = 4; };
+        如果(k > nvregs){ k = nvregs; };
+        返回值 k;
+    };
+
+    // 用重命名后的定义表检查 use。phi 的读取发生在入边的前驱末端，
+    声明 SSA检查读(errs, 表, dom, v, b, ii){
+        如果(v < 0 || v >= nvregs || v == IR_NONE){
+            errs.添加("B" + b + " 读取越界 v" + v);
+            返回值 0;
+        };
+        设 site = 表[v];
+        如果(site.长度() == 0){
+            errs.添加("B" + b + " 未定义的 use v" + v);
+        }又如果(site[0] == b){
+            如果(site[1] >= ii){ errs.添加("B" + b + " 先使用后定义 v" + v); };
+        }又如果(列表含(dom[b], site[0]) == 0){
+            errs.添加("B" + site[0] + " 的定义不支配 B" + b + " 中的 v" + v);
+        };
+        返回值 0;
+    };
+
+    声明 SSA校验(){
+        设 errs = 校验();
+        如果(errs.长度() > 0){ 返回值 errs; };
+        设 pred = 前驱表(后继表());
+        设 dom = 支配表();
+        设 表 = [];
+        设 argc = SSA参数数();
+        设 i = 0;
+        假如(i < nvregs){
+            如果(i < argc){ 表.添加([0, -1]); }否则{ 表.添加([]); };
+            i = i + 1;
+        };
+        设 b = 0;
+        假如(b < blocks.长度()){
+            设 ii = 0;
+            设 普通指令 = 0;
+            假如(ii < blocks[b].长度()){
+                设 ins = blocks[b][ii];
+                如果(ins.op == "phi"){
+                    如果(普通指令 == 1 || b == 0 || ins.dst == IR_NONE){ errs.添加("B" + b + " 非法 phi"); };
+                }否则{ 普通指令 = 1; };
+                设 rw = 指令读写(ins);
+                如果(rw[1].长度() > 0){
+                    设 v = rw[1][0];
+                    如果(v < 0 || v >= nvregs){ errs.添加("B" + b + " 定义越界 v" + v); }
+                    又如果(表[v].长度() > 0){ errs.添加("B" + b + " 重复定义 v" + v); }
+                    否则{ 表[v] = [b, ii]; };
+                };
+                ii = ii + 1;
+            };
+            b = b + 1;
+        };
+        b = 0;
+        假如(b < blocks.长度()){
+            设 j = 0;
+            假如(j < blocks[b].长度()){
+                设 opnd = blocks[b][j];
+                设 k = 0;
+                如果(opnd.op == "phi"){
+                    设 seen = [];
+                    假如(k < opnd.roots.长度()){
+                        设 edge = opnd.roots[k];
+                        如果(edge.长度() != 2 || 列表含(pred[b], edge[0]) == 0 || 列表含(seen, edge[0]) == 1){
+                            errs.添加("B" + b + " 非法或重复的 phi 入边");
+                        }否则{
+                            设 p = edge[0];
+                            seen.添加(p);
+                            SSA检查读(errs, 表, dom, edge[1], p, blocks[p].长度());
+                        };
+                        k = k + 1;
+                    };
+                    如果(同集合(seen, pred[b]) == 0){ errs.添加("B" + b + " phi 缺少前驱"); };
+                }否则{
+                    设 reads = 指令读写(opnd);
+                    如果((opnd.op == "call" || opnd.op == "callraw") && reads[0].长度() != opnd.imm){ errs.添加("B" + b + " 调用参数数目不符"); };
+                    假如(k < reads[0].长度()){
+                        SSA检查读(errs, 表, dom, reads[0][k], b, j);
+                        k = k + 1;
+                    };
+                };
+                j = j + 1;
+            };
+            b = b + 1;
+        };
+        返回值 errs;
+    };
+
+    声明 SSA重命名(){
+        设 n = blocks.长度();
+        设 out = [];
+        如果(n == 0){ 返回值 [out, out, out, out]; };
+        设 cands = SSA候选();
+        设 idom = 直接支配();
+        设 children = [];
+        设 i = 0;
+        假如(i < n){ children.添加([]); i = i + 1; };
+        i = 1;
+        假如(i < n){
+            设 p = idom[i];
+            如果(p >= 0 && p < n && p != i){ children[p].添加(i); };
+            i = i + 1;
+        };
+        设 stacks = [];
+        i = 0;
+        假如(i < nvregs){ stacks.添加([]); i = i + 1; };
+        // 只有入口确实提供的版本才能作为定义
+        i = 0;
+        设 argc = SSA参数数();
+        假如(i < argc){ stacks[i].添加(i); i = i + 1; };
+        设 phis = [];
+        设 uses = [];
+        设 defs = [];
+        设 operands = [];
+        设 next = [nvregs];
+        ssa重命名块(0, stacks, next, phis, uses, defs, operands, cands, children);
+        返回值 [phis, uses, defs, operands];
+    };
+
+    // 把 SSA 数据写回 IR（插入 phi、改 use/def；调用方自行决定是否使用该函数）
+    声明 SSA构造(){
+        设 r = SSA重命名();
+        设 phis = r[0];
+        设 uses = r[1];
+        设 defs = r[2];
+        设 operands = r[3];
+        设 maxv = nvregs;
+        设 i = 0;
+        假如(i < phis.长度()){
+            如果(phis[i][2] >= maxv){ maxv = phis[i][2] + 1; };
+            i = i + 1;
+        };
+        i = 0;
+        假如(i < defs.长度()){
+            如果(defs[i][3] >= maxv){ maxv = defs[i][3] + 1; };
+            i = i + 1;
+        };
+        i = 0;
+        假如(i < uses.长度()){
+            如果(uses[i][3] >= maxv){ maxv = uses[i][3] + 1; };
+            i = i + 1;
+        };
+        i = 0;
+        假如(i < operands.长度()){
+            如果(operands[i][3] >= maxv){ maxv = operands[i][3] + 1; };
+            i = i + 1;
+        };
+        i = 0;
+        假如(i < defs.长度()){
+            设 b = defs[i][0];
+            设 ii = defs[i][1];
+            如果(b >= 0 && b < blocks.长度() && ii >= 0 && ii < blocks[b].长度()){
+                blocks[b][ii].dst = defs[i][3];
+            };
+            i = i + 1;
+        };
+        //    调用点先建逐槽 args，再把每条 use 记录落到对应槽（不再依赖连续区间）。
+        i = 0;
+        假如(i < uses.长度()){
+            设 b = uses[i][0];
+            设 ii = uses[i][1];
+            设 old = uses[i][2];
+            设 nw = uses[i][3];
+            如果(b >= 0 && b < blocks.长度() && ii >= 0 && ii < blocks[b].长度()){
+                设 ins = blocks[b][ii];
+                如果(ins.op == "call" || ins.op == "callraw"){
+                    如果(ins.args.长度() == 0){
+                        设 aj = 0;
+                        假如(aj < ins.imm){
+                            ins.args.添加(ins.src + aj);
+                            aj = aj + 1;
+                        };
+                    };
+                    设 ak = 0;
+                    假如(ak < ins.args.长度()){
+                        如果(ins.args[ak] == old){ ins.args[ak] = nw; };
+                        ak = ak + 1;
+                    };
+                };
+                如果(ins.src == old){ ins.src = nw; };
+                如果(ins.src2 == old){ ins.src2 = nw; };
+                如果(ins.op == "store" && ins.dst == old){ ins.dst = nw; };
+                设 ri = 0;
+                假如(ri < ins.roots.长度()){
+                    如果(ins.roots[ri] == old){ ins.roots[ri] = nw; };
+                    ri = ri + 1;
+                };
+            };
+            i = i + 1;
+        };
+        设 byblock = [];
+        设 b0 = 0;
+        假如(b0 < blocks.长度()){ byblock.添加([]); b0 = b0 + 1; };
+        i = 0;
+        假如(i < phis.长度()){
+            设 v = phis[i][0];
+            设 b = phis[i][1];
+            设 nv = phis[i][2];
+            创建 IrInst:pi;
+            pi.op = "phi";
+            pi.dst = nv;
+            pi.src = v;
+            设 oi = 0;
+            假如(oi < operands.长度()){
+                如果(operands[oi][0] == b && operands[oi][1] == v){
+                    pi.roots.添加([operands[oi][2], operands[oi][3]]);
+                };
+                oi = oi + 1;
+            };
+            byblock[b].添加(pi);
+            i = i + 1;
+        };
+        b0 = 0;
+        假如(b0 < blocks.长度()){
+            如果(byblock[b0].长度() > 0){
+                设 nb = [];
+                设 pi2 = 0;
+                假如(pi2 < byblock[b0].长度()){ nb.添加(byblock[b0][pi2]); pi2 = pi2 + 1; };
+                设 oi2 = 0;
+                假如(oi2 < blocks[b0].长度()){ nb.添加(blocks[b0][oi2]); oi2 = oi2 + 1; };
+                blocks[b0] = nb;
+            };
+            b0 = b0 + 1;
+        };
+        nvregs = maxv;
+        返回值 [phis.长度(), maxv];
+    };
+
+    // 返回 [[header, body], ...]；body 含 header/latch，按发现顺序。
+    声明 自然循环(){
+        设 n = blocks.长度();
+        设 loops = [];
+        如果(n == 0){ 返回值 loops; };
+        设 succ = 后继表();
+        设 dom = 支配表();
+        设 pred = 前驱表(succ);
+        设 latch = 0;
+        假如(latch < n){
+            设 si = 0;
+            假如(si < succ[latch].长度()){
+                设 header = succ[latch][si];
+                如果(列表含(dom[latch], header) == 1){
+                    设 body = [header, latch];
+                    设 work = [latch];
+                    设 wi = 0;
+                    假如(wi < work.长度()){
+                        设 node = work[wi];
+                        设 pi = 0;
+                        假如(pi < pred[node].长度()){
+                            设 p = pred[node][pi];
+                            如果(列表含(body, p) == 0 && 列表含(dom[p], header) == 1){
+                                body.添加(p);
+                                work.添加(p);
+                            };
+                            pi = pi + 1;
+                        };
+                        wi = wi + 1;
+                    };
+                    loops.添加([header, body]);
+                };
+                si = si + 1;
+            };
+            latch = latch + 1;
+        };
+        返回值 loops;
+    };
+
+    // 语义按各 op 的操作数约定逐条写明，不用"猜"：
+    // store vD off vS : vD 是地址（读），vS 是值（读），无 def
+    // jz/jnz vS Bn    : vS 读
+    // ret vS          : vS 读
+    // safepoint       : roots 全部读（GC 只关心"还活着"的根）
+    声明 指令读写(ins){
+        设 us = [];
+        设 df = [];
+        设 op = ins.op;
+        如果(op == "phi"){
+            设 ri = 0;
+            假如(ri < ins.roots.长度()){
+                设 pair = ins.roots[ri];
+                如果(pair.长度() >= 2){ us.添加(pair[1]); };
+                ri = ri + 1;
+            };
+            如果(ins.dst != IR_NONE){ df.添加(ins.dst); };
+            返回值 [us, df];
+        };
+        如果(op == "store"){
+            如果(ins.dst != IR_NONE){ us.添加(ins.dst); };
+            如果(ins.src != IR_NONE){ us.添加(ins.src); };
+            返回值 [us, df];
+        };
+        如果(op == "jz" || op == "jnz"){
+            如果(ins.src != IR_NONE){ us.添加(ins.src); };
+            返回值 [us, df];
+        };
+        如果(op == "jmp" || op == "label"){
+            返回值 [us, df];
+        };
+        如果(op == "safepoint"){
+            设 ri = 0;
+            假如(ri < ins.roots.长度()){
+                us.添加(ins.roots[ri]);
+                ri = ri + 1;
+            };
+            返回值 [us, df];
+        };
+        如果(op == "ret"){
+            如果(ins.src != IR_NONE){ us.添加(ins.src); };
+            返回值 [us, df];
+        };
+如果(op == "call" || op == "callraw"){
+            如果(ins.args.长度() > 0){
+                设 ai = 0;
+                假如(ai < ins.args.长度()){
+                    us.添加(ins.args[ai]);
+                    ai = ai + 1;
+                };
+            }否则{
+                如果(ins.src != IR_NONE){
+                    设 ci = 0;
+                    假如(ci < ins.imm){
+                        us.添加(ins.src + ci);
+                        ci = ci + 1;
+                    };
+                };
+            };
+            如果(ins.dst != IR_NONE){ df.添加(ins.dst); };
+            返回值 [us, df];
+        };
+        // 其余指令：src/src2 是读，dst 是写（const 无 src）
+        如果(ins.src != IR_NONE){ us.添加(ins.src); };
+        如果(ins.src2 != IR_NONE){ us.添加(ins.src2); };
+        如果(ins.dst != IR_NONE){ df.添加(ins.dst); };
+        返回值 [us, df];
+    };
+
+    // 返回 [区间列表, 每块 live_in, 每块 live_out]
+    //   区间列表[k] = [v, 起, 止]，全局指令下标（块按序拼接）
+    //   起 = 首次被定义的下标；止 = 最后一次活跃的下标（含 live_out 跨越的块尾）
+    // 循环外同名的另一个值 —— 这正是分阶段做寄存器的前置条件。
+    声明 活跃分析(){
+        设 n = blocks.长度();
+        设 succ = 后继表();
+        // 块指令区间
+        设 起点 = [];
+        设 终点 = [];
+        设 acc = 0;
+        设 bi = 0;
+        假如(bi < n){
+            起点.添加(acc);
+            设 len = blocks[bi].长度();
+            终点.添加(acc + len - 1);
+            acc = acc + len;
+            bi = bi + 1;
+        };
+        设 总长 = acc;
+
+        // 逐块 use/def
+        设 块use = [];
+        设 块def = [];
+        bi = 0;
+        假如(bi < n){
+            设 us = [];
+            设 df = [];
+            设 ii = 0;
+            假如(ii < blocks[bi].长度()){
+                设 ud = 指令读写(blocks[bi][ii]);
+                设 u1 = ud[0];
+                设 d1 = ud[1];
+                设 k = 0;
+                假如(k < u1.长度()){
+                    如果(列表含(df, u1[k]) == 0){
+                        如果(列表含(us, u1[k]) == 0){
+                            us.添加(u1[k]);
+                        };
+                    };
+                    k = k + 1;
+                };
+                k = 0;
+                假如(k < d1.长度()){
+                    如果(列表含(df, d1[k]) == 0){
+                        df.添加(d1[k]);
+                    };
+                    k = k + 1;
+                };
+                ii = ii + 1;
+            };
+            块use.添加(us);
+            块def.添加(df);
+            bi = bi + 1;
+        };
+
+        // 不动点：live_in = use ∪ (live_out − def) ; live_out = ∪ live_in[succ]
+        设 入 = [];
+        设 出 = [];
+        bi = 0;
+        假如(bi < n){
+            入.添加([]);
+            出.添加([]);
+            bi = bi + 1;
+        };
+        设 迭代 = 0;
+        设 变了 = 1;
+        假如(变了 == 1 && 迭代 < 200){
+            变了 = 0;
+            迭代 = 迭代 + 1;
+            // 逆序更利于收敛
+            设 bx = n - 1;
+            假如(bx >= 0){
+                // 新出 = ∪ 入[succ]
+                设 nout = [];
+                设 si = 0;
+                假如(si < succ[bx].长度()){
+                    设 s2 = succ[bx][si];
+                    设 k2 = 0;
+                    假如(k2 < 入[s2].长度()){
+                        如果(列表含(nout, 入[s2][k2]) == 0){
+                            nout.添加(入[s2][k2]);
+                        };
+                        k2 = k2 + 1;
+                    };
+                    si = si + 1;
+                };
+                // 新入 = use ∪ (nout − def)
+                设 nin = [];
+                设 k3 = 0;
+                假如(k3 < 块use[bx].长度()){
+                    如果(列表含(nin, 块use[bx][k3]) == 0){
+                        nin.添加(块use[bx][k3]);
+                    };
+                    k3 = k3 + 1;
+                };
+                k3 = 0;
+                假如(k3 < nout.长度()){
+                    设 v3 = nout[k3];
+                    如果(列表含(块def[bx], v3) == 0){
+                        如果(列表含(nin, v3) == 0){
+                            nin.添加(v3);
+                        };
+                    };
+                    k3 = k3 + 1;
+                };
+                // 变化检测
+                如果(同集合(出[bx], nout) == 0){
+                    出[bx] = nout;
+                    变了 = 1;
+                };
+                如果(同集合(入[bx], nin) == 0){
+                    入[bx] = nin;
+                    变了 = 1;
+                };
+                bx = bx - 1;
+            };
+        };
+
+        // 区间：起 = 首次定义下标；止 = 最后一次使用下标，或 live_out 所在块的块尾
+        设 起 = [];
+        设 止 = [];
+        设 vi = 0;
+        假如(vi < nvregs){
+            起.添加(-1);
+            止.添加(-1);
+            vi = vi + 1;
+        };
+        bi = 0;
+        假如(bi < n){
+            设 ii2 = 0;
+            假如(ii2 < blocks[bi].长度()){
+                设 idx = 起点[bi] + ii2;
+                设 ud2 = 指令读写(blocks[bi][ii2]);
+                设 uu = ud2[0];
+                设 dd = ud2[1];
+                设 kk = 0;
+                假如(kk < dd.长度()){
+                    设 vd = dd[kk];
+                    如果(vd >= 0 && vd < nvregs){
+                        如果(起[vd] == -1 || idx < 起[vd]){
+                            起[vd] = idx;
+                        };
+                        如果(止[vd] < idx){
+                            止[vd] = idx;
+                        };
+                    };
+                    kk = kk + 1;
+                };
+                kk = 0;
+                假如(kk < uu.长度()){
+                    设 vu = uu[kk];
+                    如果(vu >= 0 && vu < nvregs){
+                        如果(止[vu] < idx){
+                            止[vu] = idx;
+                        };
+                        // 只读未定义（例如入参）：起 = 首次被读之处
+                        如果(起[vu] == -1){
+                            起[vu] = idx;
+                        };
+                    };
+                    kk = kk + 1;
+                };
+                ii2 = ii2 + 1;
+            };
+            设 kk2 = 0;
+            假如(kk2 < 出[bi].长度()){
+                设 vo = 出[bi][kk2];
+                如果(vo >= 0 && vo < nvregs){
+                    如果(止[vo] < 终点[bi]){
+                        止[vo] = 终点[bi];
+                    };
+                    // 只延长跨块存活的区间，减少寄存器冲突。
+                    如果(列表含(块def[bi], vo) == 0){
+                        如果(起[vo] == -1 || 起点[bi] < 起[vo]){
+                            起[vo] = 起点[bi];
+                        };
+                    };
+                };
+                kk2 = kk2 + 1;
+            };
+            bi = bi + 1;
+        };
+
+        设 out = [];
+        vi = 0;
+        假如(vi < nvregs){
+            设 a = 起[vi];
+            设 b2 = 止[vi];
+            如果(a == -1 && b2 == -1){
+                // 全程未用（死虚拟寄存器）
+                out.添加([vi, -1, -1]);
+            } 否则 {
+                如果(b2 < a){
+                    b2 = a;
+                };
+                out.添加([vi, a, b2]);
+            };
+            vi = vi + 1;
+        };
+        返回值 [out, 入, 出];
+    };
+
+    声明 安全点根(){
+        设 out = [];
+        设 bi = 0;
+        假如(bi < blocks.长度()){
+            设 ii = 0;
+            假如(ii < blocks[bi].长度()){
+                设 ins = blocks[bi][ii];
+                如果(ins.op == "safepoint"){
+                    设 ri = 0;
+                    假如(ri < ins.roots.长度()){
+                        设 v = ins.roots[ri];
+                        如果(列表含(out, v) == 0){
+                            out.添加(v);
+                        };
+                        ri = ri + 1;
+                    };
+                };
+                ii = ii + 1;
+            };
+            bi = bi + 1;
+        };
+        返回值 out;
+    };
+
+    // 返回 [分配表, 溢出表, 寄存器池, 钉住表]
+    //   分配表[k] = [vreg, 寄存器下标, 寄存器名]
+    //   溢出表    = [vreg, ...]（留在栈槽）
+    //   钉住表    = 安全点根（见 安全点根()，强制留栈，不参与分配也不计入溢出）
+    // 只使用 callee-saved 寄存器（rbx rsi rdi r12-r15）。
+    // 只分 callee-saved 就"构造上正确"：临时寄存器与 vreg 寄存器不相交。
+    声明 分配寄存器(){
+        设 池 = ["rbx", "rsi", "rdi", "r12", "r13", "r14", "r15"];
+        设 钉住 = 安全点根();
+        设 r = 活跃分析();
+        设 区间 = r[0];
+        设 待排 = [];
+        设 i = 0;
+        假如(i < 区间.长度()){
+            如果(区间[i][1] >= 0){
+                如果(列表含(钉住, 区间[i][0]) == 0){
+                    设 s0 = 区间[i][1];
+                    如果(区间[i][0] < IR_NARG_SLOTS){
+                        s0 = 0;
+                    };
+                    待排.添加([区间[i][0], s0, 区间[i][2]]);
+                };
+            };
+            i = i + 1;
+        };
+        // 按"起"升序（插入排序；虚拟寄存器规模小，够用且不依赖库）
+        设 n = 待排.长度();
+        设 a = 1;
+        假如(a < n){
+            设 key = 待排[a];
+            设 b = a - 1;
+            设 未完 = 1;
+            假如(未完 == 1){
+                如果(b < 0){
+                    未完 = 0;
+                } 否则 {
+                    如果(待排[b][1] > key[1]){
+                        待排[b + 1] = 待排[b];
+                        b = b - 1;
+                    } 否则 {
+                        未完 = 0;
+                    };
+                };
+            };
+            待排[b + 1] = key;
+            a = a + 1;
+        };
+
+        设 占用 = [];   // 占用[reg] = 当前占用者的"止"下标；-1 = 空闲
+        设 k = 0;
+        假如(k < 池.长度()){
+            占用.添加(-1);
+            k = k + 1;
+        };
+        设 分配 = [];
+        设 溢出 = [];
+
+        i = 0;
+        假如(i < n){
+            设 v = 待排[i][0];
+            设 s = 待排[i][1];
+            设 e = 待排[i][2];
+            设 k2 = 0;
+            假如(k2 < 占用.长度()){
+                如果(占用[k2] != -1 && 占用[k2] < s){
+                    占用[k2] = -1;
+                };
+                k2 = k2 + 1;
+            };
+            设 选 = -1;
+            设 k3 = 0;
+            假如(k3 < 占用.长度()){
+                如果(选 == -1 && 占用[k3] == -1){
+                    选 = k3;
+                };
+                k3 = k3 + 1;
+            };
+            设 被抢 = -1;
+            如果(选 == -1){
+                设 最晚止 = e;
+                设 k4 = 0;
+                假如(k4 < 占用.长度()){
+                    如果(占用[k4] > 最晚止){
+                        最晚止 = 占用[k4];
+                        选 = k4;
+                    };
+                    k4 = k4 + 1;
+                };
+                如果(选 >= 0){
+                    设 k5 = 0;
+                    假如(k5 < 分配.长度()){
+                        如果(分配[k5][1] == 选){
+                            被抢 = 分配[k5][0];
+                        };
+                        k5 = k5 + 1;
+                    };
+                };
+            };
+            如果(选 >= 0){
+                如果(被抢 >= 0){
+                    溢出.添加(被抢);
+                    设 新分配 = [];
+                    设 k6 = 0;
+                    假如(k6 < 分配.长度()){
+                        如果(分配[k6][0] != 被抢){
+                            新分配.添加(分配[k6]);
+                        };
+                        k6 = k6 + 1;
+                    };
+                    分配 = 新分配;
+                };
+                占用[选] = e;
+                分配.添加([v, 选, 池[选]]);
+            } 否则 {
+                溢出.添加(v);
+            };
+            i = i + 1;
+        };
+        返回值 [分配, 溢出, 池, 钉住];
+    };
+
+    // 干涉图由活跃区间构造；贪婪按度降序着色，池仍限 7 个 callee-saved；
+    // 无颜色者进溢出表。非 SSA/多定义场景下区间图是保守超集，冲突边只多不少。
+    声明 分配寄存器图着色(){
+        设 池 = ["rbx", "rsi", "rdi", "r12", "r13", "r14", "r15"];
+        设 钉住 = 安全点根();
+        设 r = 活跃分析();
+        设 区间 = r[0];
+        设 nv = nvregs;
+        设 adj = [];
+        设 used = [];
+        设 colors = [];
+        设 vi = 0;
+        假如(vi < nv){
+            adj.添加([]);
+            used.添加(0);
+            colors.添加(-1);
+            vi = vi + 1;
+        };
+        设 tl = [];
+        vi = 0;
+        假如(vi < 区间.长度()){
+            如果(区间[vi][1] >= 0 && 列表含(钉住, 区间[vi][0]) == 0){
+                设 s0 = 区间[vi][1];
+                如果(区间[vi][0] < IR_NARG_SLOTS){ s0 = 0; };
+                tl.添加([区间[vi][0], s0, 区间[vi][2]]);
+                used[区间[vi][0]] = 1;
+            };
+            vi = vi + 1;
+        };
+        设 ei = 0;
+        假如(ei < tl.长度()){
+            设 a = tl[ei];
+            设 ej = ei + 1;
+            假如(ej < tl.长度()){
+                设 b = tl[ej];
+                如果(a[1] <= b[2] && b[1] <= a[2]){
+                    adj[a[0]].添加(b[0]);
+                    adj[b[0]].添加(a[0]);
+                };
+                ej = ej + 1;
+            };
+            ei = ei + 1;
+        };
+        // 度降序（选择排序）
+        设 order = [];
+        设 picked = [];
+        vi = 0;
+        假如(vi < nv){ picked.添加(0); vi = vi + 1; };
+        设 k = 0;
+        假如(k < tl.长度()){
+            设 best = -1;
+            设 bestdeg = -1;
+            设 bi = 0;
+            假如(bi < nv){
+                如果(used[bi] == 1 && picked[bi] == 0 && adj[bi].长度() > bestdeg){
+                    best = bi;
+                    bestdeg = adj[bi].长度();
+                };
+                bi = bi + 1;
+            };
+            如果(best < 0){ 跳出; };
+            picked[best] = 1;
+            order.添加(best);
+            k = k + 1;
+        };
+        设 分配 = [];
+        设 溢出 = [];
+        设 oi = 0;
+        假如(oi < order.长度()){
+            设 v = order[oi];
+            设 forbidden = [];
+            设 nj = 0;
+            假如(nj < adj[v].长度()){
+                设 nb = adj[v][nj];
+                如果(colors[nb] >= 0 && 列表含(forbidden, colors[nb]) == 0){
+                    forbidden.添加(colors[nb]);
+                };
+                nj = nj + 1;
+            };
+            设 col = -1;
+            设 ci = 0;
+            假如(ci < 池.长度()){
+                如果(col == -1 && 列表含(forbidden, ci) == 0){ col = ci; };
+                ci = ci + 1;
+            };
+            如果(col >= 0){
+                colors[v] = col;
+                分配.添加([v, col, 池[col]]);
+            } 否则 {
+                溢出.添加(v);
+            };
+            oi = oi + 1;
+        };
+        返回值 [分配, 溢出, 池, 钉住];
+    };
+
+
+    声明 校验(){
+        设 errs = [];
+        如果(name == ""){
+            errs.添加("函数名为空");
+        };
+        如果(blocks.长度() == 0){
+            errs.添加("无基本块");
+        };
+        如果(exits.长度() == 0){
+            errs.添加("无出口(ret)");
+        };
+        // 每个跳转目标应在范围内
+        设 i = 0;
+        假如(i < blocks.长度()){
+            设 j = 0;
+            假如(j < blocks[i].长度()){
+                设 ins = blocks[i][j];
+                如果(ins.op == "jmp" || ins.op == "jz" || ins.op == "jnz"){
+                    如果(ins.target == IR_NONE || ins.target >= blocks.长度()){
+                        errs.添加("B" + i + " 跳转目标越界: " + ins.target);
+                    };
+                };
+                 // 虚拟寄存器编号应在范围内
+                如果(ins.dst != IR_NONE && ins.dst >= nvregs){
+                    errs.添加("B" + i + " dst v" + ins.dst + " >= nv=" + nvregs);
+                };
+                如果(ins.src != IR_NONE && ins.src >= nvregs){
+                    errs.添加("B" + i + " src v" + ins.src + " >= nv=" + nvregs);
+                };
+                如果(ins.src2 != IR_NONE && ins.src2 >= nvregs){
+                    errs.添加("B" + i + " src2 v" + ins.src2 + " >= nv=" + nvregs);
+                };
+                j = j + 1;
+            };
+            i = i + 1;
+        };
+
+        // 结构性校验（1.6b）：CFG 形状
+        设 succ = [];       // succ[i] = 后继块号列表
+        设 predn = [];      // predn[i] = 前驱计数
+        设 bi2 = 0;
+        假如(bi2 < blocks.长度()){
+            succ.添加([]);
+            predn.添加(0);
+            bi2 = bi2 + 1;
+        };
+        // 逐块求后继：显式跳转 + 末尾非终结指令时的自然落空
+        设 succ = 后继表();
+        // 由后继累加前驱计数
+        bi2 = 0;
+        假如(bi2 < blocks.长度()){
+            设 si = 0;
+            假如(si < succ[bi2].长度()){
+                设 t = succ[bi2][si];
+                如果(t != bi2){
+                    predn[t] = predn[t] + 1;
+                };
+                // 回边：目标块号 <= 源块号
+                如果(t <= bi2){
+                    如果(t == 0){
+                        errs.添加("B" + bi2 + " 回边指向**入口块** B0——"
+                                 + "入口块按约定放初始化，回边应指向循环头块");
+                    };
+                };
+                si = si + 1;
+            };
+            bi2 = bi2 + 1;
+        };
+        bi2 = 1;
+        假如(bi2 < blocks.长度()){
+            如果(predn[bi2] == 0){
+                errs.添加("B" + bi2 + " 不可达（无前驱）");
+            };
+            bi2 = bi2 + 1;
+        };
+        返回值 errs;
+    };
+};
+
+// 模块（一个翻译单元 = 若干函数）
+类 IrModule {
+公开:
+    设 funcs 存在;
+    设 globals 存在;   // 全局槽声明（供根集登记）
+    构造(){
+        funcs = [];
+        globals = [];
+    };
+    声明 建函数(name){
+        设 f = 创建 IrFunc();
+        f.name = name;
+        funcs.添加(f);
+        返回值 f;
+    };
+    声明 转文本(){
+        设 sb = 创建 StringBuffer();
+        设 i = 0;
+        假如(i < globals.长度()){
+            sb.追加("global " + globals[i]);
+            sb.追加换行();
+            i = i + 1;
+        };
+        设 k = 0;
+        假如(k < funcs.长度()){
+            sb.追加(funcs[k].转文本());
+            k = k + 1;
+        };
+        返回值 sb.构建();
+    };
+    声明 校验(){
+        设 errs = [];
+        设 k = 0;
+        假如(k < funcs.长度()){
+            设 e = funcs[k].校验();
+            设 m = 0;
+            假如(m < e.长度()){
+                errs.添加(funcs[k].name + ": " + e[m]);
+                m = m + 1;
+            };
+            k = k + 1;
+        };
+        返回值 errs;
+    };
+};
+
+// 自检（仅在作为独立程序运行时执行：_ir_selftest.at 会引用本文件）
+// 本文件不写顶层驱动，保持"纯定义"，避免污染编译器的编译单元。
+
+// 顶层发射 API
+
+声明 ir发(f, b, ins){
+    f.blocks[b].添加(ins);
+    返回值 0;
+};
+
+声明 ir发指令(f, b, op){
+    设 ins = 创建 IrInst();
+    ins.op = op;
+    f.blocks[b].添加(ins);
+    返回值 b;
+};
+
+声明 ir发二目(f, b, op, vd, va, vb){
+    设 ins = 创建 IrInst();
+    ins.op = op;
+    ins.dst = vd;
+    ins.src = va;
+    ins.src2 = vb;
+    f.blocks[b].添加(ins);
+    返回值 b;
+};
+
+声明 ir发立即(f, b, op, vd, va, imm){
+    设 ins = 创建 IrInst();
+    ins.op = op;
+    ins.dst = vd;
+    ins.src = va;
+    ins.imm = imm;
+    f.blocks[b].添加(ins);
+    返回值 b;
+};
+
+声明 ir发跳转(f, b, op, vs, target){
+    设 ins = 创建 IrInst();
+    ins.op = op;
+    ins.src = vs;
+    ins.target = target;
+    f.blocks[b].添加(ins);
+    返回值 b;
+};
+
+声明 ir发分配(f, b, vd, size, kind){
+    设 ins = 创建 IrInst();
+    ins.op = "alloc";
+    ins.dst = vd;
+    ins.imm = size;
+    ins.kind = kind;
+    f.blocks[b].添加(ins);
+    f.allocs.添加([b, vd, size, kind]);
+    返回值 b;
+};
+
+声明 ir发安全点(f, b, roots){
+    设 ins = 创建 IrInst();
+    ins.op = "safepoint";
+    ins.imm = roots.长度();
+    ins.roots = roots;          // 精确根图随指令携带（不再只挂在 f.safepoints）
+    f.blocks[b].添加(ins);
+    f.safepoints.添加([b, roots]);
+    返回值 b;
+};
+
+// 整段参数装载被跳过，一个实参都传不进去（被调方读到的是残留寄存器）。
+声明 ir发调用(f, b, vd, sym, nargs, cc){
+    设 ins = 创建 IrInst();
+    ins.op = "call";
+    ins.dst = vd;
+    ins.sym = sym;
+    ins.imm = nargs;
+    ins.kind = cc;
+    如果(nargs > 0){
+        ins.src = vd + 1;
+    };
+    f.blocks[b].添加(ins);
+    f.calls.添加([b, vd, sym, nargs, cc]);
+    返回值 b;
+};
+
+// lea vD sym —— 取符号地址。
+// 字符串字面量 → lea vD <本函数的静态串对象>。
+声明 ir发字符串(f, b, vd, s){
+    设 sym = f.字符串符号(s);
+    设 ins = 创建 IrInst();
+    ins.op = "lea";
+    ins.dst = vd;
+    ins.sym = sym;
+    f.blocks[b].添加(ins);
+    返回值 b;
+};
+
+声明 ir发符号(f, b, vd, sym){
+    设 ins = 创建 IrInst();
+    ins.op = "lea";
+    ins.dst = vd;
+    ins.sym = sym;
+    f.blocks[b].添加(ins);
+    返回值 b;
+};
+
+声明 ir发返回(f, b, vs){
+    设 ins = 创建 IrInst();
+    ins.op = "ret";
+    ins.src = vs;
+    f.blocks[b].添加(ins);
+    f.exits.添加(b);
+    返回值 b;
+};
+
+声明 ir发常量(f, b, vd, imm){
+    设 ins = 创建 IrInst();
+    ins.op = "const";
+    ins.dst = vd;
+    ins.imm = imm;
+    f.blocks[b].添加(ins);
+    返回值 b;
+};
+
+声明 ir发调用源(f, b, vd, src, sym, nargs, cc){
+    设 ins = 创建 IrInst();
+    ins.op = "call";
+    ins.dst = vd;
+    ins.src = src;
+    ins.sym = sym;
+    ins.imm = nargs;
+    ins.kind = cc;
+    f.blocks[b].添加(ins);
+    f.calls.添加([b, vd, sym, nargs, cc]);
+    返回值 b;
+};

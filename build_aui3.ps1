@@ -1,13 +1,12 @@
-# ============================================================================
 # build_aui3.ps1 - AUI V3 C runtime build/selftest
 #   .\build_aui3.ps1            # build+run selftest, then AT obj and backend DLL
 #   .\build_aui3.ps1 -SelftestOnly
 #   .\build_aui3.ps1 -ObjOnly
 # Requires gcc (MinGW-W64). The AUI obj is an add-on obj, not in the bootstrap chain.
-# ============================================================================
 param(
     [switch]$SelftestOnly,
-    [switch]$ObjOnly
+    [switch]$ObjOnly,
+    [switch]$WithGdiText   # A/B 对照用：编回"带 GDI 文本兜底"的旧变体
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -39,7 +38,11 @@ try {
     }
 
     if (-not $SelftestOnly) {
-        Invoke-Checked 'gcc' ($freestanding + $inc + $warn + @(
+        # Default: GDI-free text . Products carry their own embedded font
+        # Use -WithGdiText to build the old variant for A/B comparison.
+        $textdef = @()
+        if (-not $WithGdiText) { $textdef = @('-DA3UI_NO_GDI_TEXT') }
+        Invoke-Checked 'gcc' ($freestanding + $textdef + $inc + $warn + @(
             'c-atlanage/runtime/atl_aui3.c',
             '-o', 'atl_aui3.obj'
         ))
@@ -47,12 +50,27 @@ try {
         if ($obj.Length -lt 20000) { throw "atl_aui3.obj too small: $($obj.Length) B" }
         Write-Host "OK atl_aui3.obj $($obj.Length) B"
 
-        # v1.1 backend DLL: D3D11/D2D use MinGW import libs; Vulkan is loaded at runtime.
-        $bargs = @('-shared', '-O2', '-std=c11',
+        # self-hosted glyph rasterizer (separate translation unit).
+        # links it into the AT chain via AT-V2's "-link atl_a3_font.obj".
+        $fargs = $freestanding + @('-DA3F_USE_A3_HEAP') + $inc + $warn + @(
+            'c-atlanage/runtime/atl_a3_font.c',
+            '-o', 'atl_a3_font.obj'
+        )
+        Invoke-Checked 'gcc' $fargs
+        $fobj = Get-Item 'atl_a3_font.obj'
+        if ($fobj.Length -lt 5000) { throw "atl_a3_font.obj too small: $($fobj.Length) B" }
+        Write-Host "OK atl_a3_font.obj $($fobj.Length) B"
+
+        $bargs = @('-shared', '-O2', '-static-libgcc', '-fno-exceptions', '-fno-rtti',
             '-Ithird_party/vulkan/include',
             'c-atlanage/runtime/atl_aui3_backends.c',
+            'c-atlanage/runtime/atl_a3_layout.cpp',
+            'c-atlanage/runtime/atl_a3_effects.cpp',
+            'c-atlanage/runtime/atl_a3_glass.cpp',
+            'c-atlanage/runtime/atl_a3_composition.cpp',
+            'c-atlanage/runtime/atl_a3_access.cpp',
             '-o', 'atl_aui3_backends.dll',
-            '-ld3d11', '-ldxgi', '-ld2d1', '-ldxguid', '-lole32', '-lgdi32', '-luser32')
+            '-ld3d11', '-ldxgi', '-ld2d1', '-ldwrite', '-ldcomp', '-lwindowscodecs', '-ldxguid', '-lole32', '-loleaut32', '-luuid', '-luser32')
         Invoke-Checked 'gcc' $bargs
         $b = Get-Item 'atl_aui3_backends.dll'
         if ($b.Length -lt 20000) { throw "atl_aui3_backends.dll too small: $($b.Length) B" }

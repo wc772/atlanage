@@ -1,0 +1,20 @@
+// AT 睡眠行为验证：.exe 模式下 等待 X秒 / 毫秒时间 是否真的睡
+// 编译: AT-V2.exe -exe _a_sleep.at
+打印("=== AT 睡眠验证 ===");
+
+// 用毫秒时间(GetTickCount64, 15.6ms 粒度)与微秒时间(QPC)双重测
+设 w0 = 毫秒时间();
+设 u0 = 微秒时间();
+错误打印("STEP before_sleep");
+等待 1.5秒;
+错误打印("STEP after_sleep");
+设 w1 = 毫秒时间();
+设 u1 = 微秒时间();
+打印("SLEEP wall_ms_self=" + (w1 - w0));
+打印("SLEEP us_self=" + (u1 - u0));
+
+设 u2 = 微秒时间();
+等待 0.001秒;
+设 u3 = 微秒时间();
+打印("SLEEP 1ms_us_self=" + (u3 - u2));
+打印("=== 完成 ===");

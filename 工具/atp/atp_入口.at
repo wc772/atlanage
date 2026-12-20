@@ -1,6 +1,11 @@
-引用.文件(../../编译器/atl_ds.at);
+// atp_入口.at — atp 命令行工具入口（AT-V1.exe -exe 一步编译 → atp.exe）
+// 入口惯例: 类方法名 运行 前缀 → collect_entries 自动调用, 返回值=程序退出码。
+// thunk 惰性初始化（g_thunk_code==0 守卫, 顶层调用可能被丢弃）。
+
+引用.文件(../../self-hosted/atl_ds.at);  // ArrayList 类定义（解析参数 用 创建 ArrayList; 缺了它 .长度()/.获取() 落空）
 引用.模块导入("atp.at");
 
+// Win32 thunk（R6; 移植自 atl_linker.at init_win32_thunk + atlv1.at 解析参数）
 设 g_thunk_code = 0;
 设 g_thunk_params = 0;
 
@@ -22,48 +27,47 @@
     write_u32(buf, off + 4, hi);
     返回值 0;
 };
-
+// thunk 从 g_thunk_params 读 7 参数(qword) + 1 函数指针, 调用目标（无参函数 → 指针放第 8 槽）
 声明 init_win32_thunk(){
     g_thunk_params = 内存.分配(64);
     g_thunk_code = 内存.分配可执行内存(80);
-
+    // sub rsp, 0x48
     w8(0, 0x48); w8(1, 0x81); w8(2, 0xEC); w8(3, 0x48); w8(4, 0); w8(5, 0); w8(6, 0);
-
     w8(7, 0x48); w8(8, 0xB8);
-
+    // mov rcx, [rax]
     w8(17, 0x48); w8(18, 0x8B); w8(19, 0x08);
-
+    // mov rdx, [rax+8]
     w8(20, 0x48); w8(21, 0x8B); w8(22, 0x50); w8(23, 0x08);
-
+    // mov r8, [rax+16]
     w8(24, 0x4C); w8(25, 0x8B); w8(26, 0x40); w8(27, 0x10);
-
+    // mov r9, [rax+24]
     w8(28, 0x4C); w8(29, 0x8B); w8(30, 0x48); w8(31, 0x18);
-
+    // mov r10, [rax+32]
     w8(32, 0x4C); w8(33, 0x8B); w8(34, 0x50); w8(35, 0x20);
-
+    // mov [rsp+32], r10
     w8(36, 0x4C); w8(37, 0x89); w8(38, 0x54); w8(39, 0x24); w8(40, 0x20);
-
+    // mov r10, [rax+40]
     w8(41, 0x4C); w8(42, 0x8B); w8(43, 0x50); w8(44, 0x28);
-
+    // mov [rsp+40], r10
     w8(45, 0x4C); w8(46, 0x89); w8(47, 0x54); w8(48, 0x24); w8(49, 0x28);
-
+    // mov r10, [rax+48]
     w8(50, 0x4C); w8(51, 0x8B); w8(52, 0x50); w8(53, 0x30);
-
+    // mov [rsp+48], r10
     w8(54, 0x4C); w8(55, 0x89); w8(56, 0x54); w8(57, 0x24); w8(58, 0x30);
-
+    // mov r10, [rax+56]  (函数指针)
     w8(59, 0x4C); w8(60, 0x8B); w8(61, 0x50); w8(62, 0x38);
-
+    // call r10
     w8(63, 0x41); w8(64, 0xFF); w8(65, 0xD2);
-
+    // add rsp, 0x48
     w8(66, 0x48); w8(67, 0x81); w8(68, 0xC4); w8(69, 0x48); w8(70, 0); w8(71, 0); w8(72, 0);
-
+    // ret
     w8(73, 0xC3);
-
     write_u64(g_thunk_code, 9, g_thunk_params);
     内存.设为可执行(g_thunk_code, 80);
     返回值 0;
 };
 
+// 调用 GetCommandLineW → 命令行字符串的裸内存地址（UTF-16）
 声明 获取命令行(){
     如果(g_thunk_code == 0){ init_win32_thunk(); };
     设 fn = 系统.获取函数("kernel32.dll", "GetCommandLineW");
@@ -78,48 +82,50 @@
     返回值 内存.执行(g_thunk_code);
 };
 
+// 读 UTF-16 码点（小端）
 声明 读码点(addr, idx){
     设 lo = 内存.读字节(addr, idx * 2);
     设 hi = 内存.读字节(addr, idx * 2 + 1);
     返回值 lo + hi * 256;
 };
 
+// 解析命令行 → ArrayList<String>（跳过 argv[0]; 支持引号; 码点 → 字符() 拼 UTF-8）
 声明 解析参数(cmdline_addr){
     创建 ArrayList:args;
     设 i = 0;
     设 maxlen = 4096;
-
+    // 跳过 argv[0]（带引号或裸路径）
     设 first_char = 读码点(cmdline_addr, 0);
     如果(first_char == 0x22){
         i = 1;
-        循环(i < maxlen){
+        假如(i < maxlen){
             设 c = 读码点(cmdline_addr, i);
             如果(c == 0x22 || c == 0){ 跳出; };
             i = i + 1;
         };
         i = i + 1;
     }否则{
-        循环(i < maxlen){
+        假如(i < maxlen){
             设 c = 读码点(cmdline_addr, i);
             如果(c == 0x20 || c == 0){ 跳出; };
             i = i + 1;
         };
     };
-
-    循环(i < maxlen){
+    // 跳过 argv[0] 后的空格
+    假如(i < maxlen){
         设 c = 读码点(cmdline_addr, i);
         如果(c == 0){ 跳出; };
         如果(c != 0x20){ 跳出; };
         i = i + 1;
     };
-
-    循环(i < maxlen){
+    // 解析剩余参数
+    假如(i < maxlen){
         设 c = 读码点(cmdline_addr, i);
         如果(c == 0){ 跳出; };
         如果(c == 0x20){ i = i + 1; 继续; };
         设 arg = "";
         设 in_quote = 0;
-        循环(i < maxlen){
+        假如(i < maxlen){
             设 ch = 读码点(cmdline_addr, i);
             如果(ch == 0){ 跳出; };
             如果(ch == 0x22){ in_quote = 1 - in_quote; i = i + 1; 继续; };
@@ -139,7 +145,7 @@
         args = 解析参数(获取命令行());
         设 n = args.长度();
         如果(n < 1){
-
+            // 现与 install(无参)/update(无参) 同语义。
             打印("用法: atp create 包名");
             打印("      atp install 包名 [仓库目录|httpURL]");
             打印("      atp install（无参）/ update [仓库] — 按 包.lock 重装");
@@ -167,14 +173,14 @@
             返回值 rc1;
         }又如果(cmd == "install"){
             如果(n < 2){
-
+                // atp install（无参）— 按 包.lock 重装（可复现）
                 设 rc0 = 引用.atp重装("仓库");
                 返回值 rc0;
             };
             设 仓库 = "仓库";
             如果(n >= 3){ 仓库 = args.获取(2); };
             设 依赖清单 = 空;
-
+            // R4: 仓库以 http:// 或 https:// 开头 → 远程安装
             如果(仓库.以开始("http://") || 仓库.以开始("https://")){
                 依赖清单 = 引用.atp远程安装(args.获取(1), 仓库, "包/", "");
             }否则{
@@ -208,7 +214,7 @@
             设 rc6 = 引用.atp卸载(args.获取(1));
             返回值 rc6;
         }又如果(cmd == "update"){
-
+            // 无参: 按 包.lock 重装（与 install 无参同语义, 文档说明）
             如果(n >= 2){
                 设 仓库 = "仓库";
                 如果(n >= 3){ 仓库 = args.获取(2); };
@@ -235,7 +241,7 @@
             设 rc4 = 引用.atp拉取(args.获取(1), args.获取(2));
             返回值 rc4;
         }又如果(cmd == "publish"){
-
+            // atp publish 包名 [源目录] — 打包 stored zip → 发布/<包名>.zip
             如果(n < 2){
                 打印("用法: atp publish 包名 [源目录]");
                 返回值 1;

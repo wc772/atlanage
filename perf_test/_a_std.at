@@ -1,0 +1,64 @@
+// AT 标准库覆盖度与正确性（与玄铁 _x_std2.xt 同项对照）
+// 编译: AT-V2.exe -exe _a_std.at
+
+打印("=== AT 标准库测试 ===");
+
+// 字符串
+设 s = "Hello, World";
+打印("STR len=" + s.长度());
+如果(s.包含("World")){ 打印("PASS str.contains"); }否则{ 打印("FAIL str.contains"); };
+设 sub = s.子字符串(0, 5);
+如果(sub == "Hello"){ 打印("PASS str.slice"); }否则{ 打印("FAIL str.slice got=" + sub); };
+设 rp = s.替换("World", "XuanTie");
+如果(rp == "Hello, XuanTie"){ 打印("PASS str.replace"); }否则{ 打印("FAIL str.replace got=" + rp); };
+设 parts = s.分割(", ");
+如果(parts.长度() == 2){ 打印("PASS str.split n=2"); }否则{ 打印("FAIL str.split n=" + parts.长度()); };
+
+// 列表
+设 L = [];
+L.添加(3);
+L.添加(1);
+L.添加(2);
+如果(L.长度() == 3){ 打印("PASS list.append len=3"); }否则{ 打印("FAIL list.append len=" + L.长度()); };
+如果(L[0] == 3){ 打印("PASS list.index"); }否则{ 打印("FAIL list.index got=" + L[0]); };
+L.排序();
+如果(L[0] == 1 && L[2] == 3){ 打印("PASS list.sort"); }否则{ 打印("FAIL list.sort"); };
+L.反转();
+如果(L[0] == 3){ 打印("PASS list.reverse"); }否则{ 打印("FAIL list.reverse"); };
+
+// 字典
+设 D = {};
+D["a"] = 1;
+D["b"] = 2;
+如果(D.长度() == 2){ 打印("PASS dict.set len=2"); }否则{ 打印("FAIL dict.set len=" + D.长度()); };
+如果(D.存在键("a")){ 打印("PASS dict.has"); }否则{ 打印("FAIL dict.has"); };
+如果(D["a"] == 1){ 打印("PASS dict.get"); }否则{ 打印("FAIL dict.get"); };
+设 ks = D.键列表();
+如果(ks.长度() == 2){ 打印("PASS dict.keys"); }否则{ 打印("FAIL dict.keys len=" + ks.长度()); };
+
+// 数学
+如果(数学.平方根(16.0) == 4.0){ 打印("PASS math.sqrt"); }否则{ 打印("FAIL math.sqrt"); };
+如果(数学.绝对值(-5) == 5){ 打印("PASS math.abs"); }否则{ 打印("FAIL math.abs"); };
+如果(数学.最大(3, 7) == 7){ 打印("PASS math.max"); }否则{ 打印("FAIL math.max"); };
+如果(数学.最小(3, 7) == 3){ 打印("PASS math.min"); }否则{ 打印("FAIL math.min"); };
+如果(数学.幂(2.0, 10.0) == 1024.0){ 打印("PASS math.pow"); }否则{ 打印("FAIL math.pow"); };
+
+// 文件
+设 路径 = "_at_filetest.txt";
+写入文件(路径, "hello file");
+设 rd = 文件.读取(路径);
+如果(rd == "hello file"){ 打印("PASS file.rw"); }否则{ 打印("FAIL file.rw got=" + rd); };
+设 delr = 文件.删除(路径);
+打印("INFO file.delete_done");
+
+// JSON
+设 d2 = {};
+d2["名"] = "AT";
+d2["版"] = 18;
+设 j2 = JSON.序列化(d2);
+如果(j2.包含("名")){ 打印("PASS json.encode"); }否则{ 打印("FAIL json.encode got=" + j2); };
+
+// 正则（玄铁 tie 模式无正则）
+如果(正则.匹配("a+b", "aaab")){ 打印("PASS regex.match"); }否则{ 打印("FAIL regex.match"); };
+
+打印("=== 完成 ===");

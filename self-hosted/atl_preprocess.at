@@ -1,0 +1,138 @@
+声明 pp_input(ts){
+创建 ArrayList:out;
+设 i = 0;
+设 used = 0;
+假如(i < ts.长度()){
+设 tk = ts.获取(i);
+如果(tk.type == TOK_IDENT && tk.text == "输入" && i+3 < ts.长度() && ts.获取(i+1).type == TOK_LPAREN && (i == 0 || ts.获取(i-1).type != TOK_DOT)){
+设 j = i+2;
+设 prompt = 空;
+设 separator=空;
+如果(ts.获取(j).type == TOK_STRING && ts.获取(j+1).type == TOK_COMMA){ prompt = ts.获取(j); j = j+2; };
+如果(j < ts.长度() && ts.获取(j).type == TOK_AMP){
+设 names = [];
+假如(j+1 < ts.长度() && ts.获取(j).type == TOK_AMP && ts.获取(j+1).type == TOK_IDENT){
+names.添加(ts.获取(j+1).text);
+j = j+2;
+如果(j >= ts.长度() || ts.获取(j).type != TOK_COMMA){ 跳出; };
+j++;
+如果(j+2<ts.长度() && ts.获取(j).text=="分隔符" && ts.获取(j+1).type==TOK_COLON && ts.获取(j+2).type==TOK_STRING){
+separator=ts.获取(j+2);
+如果(separator.text==""){ 报错("输入分隔符不能为空"); 返回值 ts; };
+j=j+3; 跳出;
+};
+};
+如果(names.个数() == 0 || j >= ts.长度() || ts.获取(j).type != TOK_RPAREN){
+报错("第" + tk.line + "行: 输入需要 &变量名"); 返回值 ts;
+};
+设 temp = "__atl_input_" + i;
+设 code = "设 " + temp + "=__atl_read_values(\"\", " + names.个数() + ",\"\");";
+设 k = 0;
+假如(k < names.个数()){
+code = code + names[k] + "=" + temp + "[" + k + "];";
+k++;
+};
+设 fragment = lex(code);
+设 fi = 0;
+设 string_no=0;
+假如(fi+1 < fragment.长度()){
+设 token = fragment.获取(fi);
+如果(token.type==TOK_STRING){
+如果(string_no==0 && prompt!=空){ token=prompt; };
+如果(string_no==1 && separator!=空){ token=separator; };
+string_no++;
+};
+token.line = tk.line;
+out.添加(token);
+fi++;
+};
+used = 1;
+i = j+1;
+如果(i < ts.长度() && ts.获取(i).type == TOK_SEMI){ i++; };
+继续;
+};
+};
+如果(tk.type == TOK_EOF && used != 0){
+设 helper = lex("声明 __atl_read_values(prompt,count,sep){ 设 values=[]; 假如(values.个数()<count){ 设 line=输入(prompt); prompt=\"\"; 如果(line==\"\"){ 跳出; }; line=line.替换(\"\\r\",\"\").替换(\"\\n\",\"\"); 设 fields=[]; 如果(sep==\"\"){ fields=line.替换(\",\",\" \").替换(\"\\t\",\" \").分割(\" \"); }否则{ fields=line.分割(sep); }; 设 j=0; 假如(j<fields.个数() && values.个数()<count){ 设 field=fields[j]; j++; 如果(field==\"\" && sep==\"\") 继续; 设 idx=0,dots=0,digits=0; 如果(field.以开始(\"-\") || field.以开始(\"+\")) idx++; 假如(idx<field.长度()){ 设 b=field.字节(idx); 如果(b==46) dots++; 又如果(b>=48 && b<=57) digits++; 否则 跳出; idx++; }; 如果(idx==field.长度() && digits>0 && dots<=1) values.添加(数值(field)); 否则 values.添加(field); }; }; 假如(values.个数()<count){ values.添加(空); }; 返回值 values; };");
+设 h = 0;
+假如(h+1 < helper.长度()){ out.添加(helper.获取(h)); h++; };
+};
+out.添加(tk);
+i++;
+};
+返回值 out;
+};
+
+// 宏在词法分析后展开。参数只替换完整标识符，不重新解析字符串。
+声明 pp_group(out, values, at){
+创建 Token:left(TOK_LPAREN, "(", at.line, at.col);
+创建 Token:right(TOK_RPAREN, ")", at.line, at.col);
+out.添加(left);
+设 j = 0;
+假如(j < values.个数()){ out.添加(values[j]); j++; };
+out.添加(right);
+};
+声明 pp_expand(ts, defs, level, budget){
+创建 ArrayList:out;
+如果(level > 32 || budget[0] > 1000000){ 报错("宏展开超过深度或长度限制"); 返回值 ts; };
+设 i = 0;
+假如(i < ts.长度()){
+设 tk = ts.获取(i);
+如果(g_error_count > 0){ 返回值 ts; };
+如果(tk.type == TOK_IDENT && i+1 < ts.长度() && ts.获取(i+1).type == TOK_LPAREN && (i == 0 || ts.获取(i-1).type != TOK_DOT)){
+设 def = 字典获取(defs, tk.text);
+如果(def != 空){
+设 args = [];
+设 arg = [];
+设 depth = 0;
+设 closed = 0;
+i = i+2;
+假如(i < ts.长度()){
+设 part = ts.获取(i);
+如果(part.type == TOK_EOF){ 报错("宏调用缺少右括号: " + tk.text); 返回值 ts; };
+i++;
+如果(depth == 0 && (part.type == TOK_COMMA || part.type == TOK_RPAREN)){
+如果(arg.个数() > 0){ args.添加(arg); }
+又如果(part.type == TOK_COMMA || args.个数() > 0){ 报错("宏实参不能为空"); 返回值 ts; };
+如果(part.type == TOK_RPAREN){ closed=1; 跳出; };
+arg = [];
+继续;
+};
+如果(part.type == TOK_LPAREN || part.type == TOK_LBRACKET || part.type == TOK_LBRACE){ depth++; };
+如果(part.type == TOK_RPAREN || part.type == TOK_RBRACKET || part.type == TOK_RBRACE){ depth--; };
+arg.添加(part);
+};
+设 formal = def[0];
+如果(!closed){ 报错("宏调用缺少右括号: "+tk.text); 返回值 ts; };
+设 expr = def[1];
+如果(args.个数() != formal.个数()){ 报错("宏参数个数不匹配: " + tk.text); 返回值 ts; };
+设 expanded = [];
+设 b = 0;
+假如(b < expr.个数()){
+设 word = expr[b];
+设 p = 0;
+假如(p < formal.个数() && (word.type != TOK_IDENT || formal[p] != word.text)){ p++; };
+如果(p < formal.个数()){ pp_group(expanded, args[p], tk); }否则{
+创建 Token:copy(word.type, word.text, tk.line, tk.col);
+copy.ival = word.ival;
+copy.fval = word.fval;
+copy.interp = word.interp;
+expanded.添加(copy);
+};
+如果(expanded.个数() + budget[0] > 1000000){ 报错("宏展开结果过长"); 返回值 ts; };
+b++;
+};
+budget[0] = budget[0] + expanded.个数();
+创建 ArrayList:nested;
+nested.data = expanded;
+nested.size = expanded.个数();
+设 resolved = pp_expand(nested, defs, level+1, budget);
+pp_group(out, resolved.data, tk);
+继续;
+};
+};
+out.添加(tk);
+i++;
+};
+返回值 out;
+};

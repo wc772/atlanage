@@ -1,0 +1,444 @@
+// 同一层连续指令共享一组设置。每条记录保留自己的逆操作，条件为假只撤回一条。
+设 pp_entry = "";
+设 pp_gpu_calls = 0;
+设 pp_cpu_maps = 0;
+设 pp_unit=0;
+设 pp_max_workers=0;
+设 pp_cpu_target=0;
+设 pp_gpu_target=0;
+设 pp_active_mode=0;
+设 pp_atm_segment=0;
+设 pp_line_offset=0;
+声明 pp_gpu_implementation(line){
+设 mapped=映射源行(line+pp_line_offset);
+返回值 mapped!=空 && mapped[0].替换("\\","/").以结束("标准库/GPU.at");
+};
+声明 pp_eval(n, constants){
+如果(n == 空){ 返回值 空; };
+如果(n.type == AST_LITERAL){
+如果(n.op == LIT_INT){ 返回值 n.ival; };
+如果(n.op == LIT_FLOAT){ 返回值 n.fval; };
+如果(n.op == LIT_STRING){ 返回值 n.sval; };
+如果(n.op == LIT_TRUE){ 返回值 1; };
+如果(n.op == LIT_FALSE){ 返回值 0; };
+};
+如果(n.type == AST_VAR){ 返回值 字典获取(constants,n.sval); };
+如果(n.type == AST_UNARY){
+设 v = pp_eval(n.operand,constants);
+如果(v == 空){ 返回值 空; };
+如果(n.op == TOK_NOT){ 返回值 !v; };
+如果(n.op == TOK_MINUS){ 返回值 -v; };
+如果(n.op == TOK_TILDE){ 返回值 ~v; };
+};
+如果(n.type != AST_BINARY){ 返回值 空; };
+设 a = pp_eval(n.lhs,constants);
+如果(a == 空){ 返回值 空; };
+设 op = n.op;
+如果(op == TOK_AND && !a){ 返回值 0; };
+如果(op == TOK_OR && a){ 返回值 1; };
+设 b = pp_eval(n.rhs,constants);
+如果(b == 空){ 返回值 空; };
+如果(op == TOK_EQ){ 返回值 a==b; };
+如果(op == TOK_NE){ 返回值 a!=b; };
+如果(op == TOK_GT){ 返回值 a>b; };
+如果(op == TOK_LT){ 返回值 a<b; };
+如果(op == TOK_GE){ 返回值 a>=b; };
+如果(op == TOK_LE){ 返回值 a<=b; };
+如果(op == TOK_AND || op == TOK_OR){ 返回值 !!b; };
+如果(op == TOK_PLUS){ 返回值 a+b; };
+如果(op == TOK_MINUS){ 返回值 a-b; };
+如果(op == TOK_STAR){ 返回值 a*b; };
+如果(op == TOK_SLASH && b!=0){ 返回值 a/b; };
+如果(op == TOK_PERCENT && b!=0){ 返回值 a%b; };
+如果(op == TOK_AMP){ 返回值 a&b; };
+如果(op == TOK_BOR){ 返回值 a|b; };
+如果(op == TOK_BXOR){ 返回值 a^b; };
+如果(op == TOK_SHL && b>=0 && b<64){ 返回值 a<<b; };
+如果(op == TOK_SHR && b>=0 && b<64){ 返回值 a>>b; };
+返回值 空;
+};
+
+声明 pp_slice(ts, start, stop){
+创建 ArrayList:part;
+设 j=start;
+假如(j<stop){ part.添加(ts.获取(j)); j++; };
+返回值 part;
+};
+声明 pp_balanced(ts, i){
+设 depth=0;
+假如(i<ts.长度()){
+设 kind=ts.获取(i).type;
+如果(kind==TOK_EOF){ 跳出; };
+如果(kind==TOK_LPAREN || kind==TOK_LBRACE || kind==TOK_LBRACKET){ depth++; };
+如果(kind==TOK_RPAREN || kind==TOK_RBRACE || kind==TOK_RBRACKET){ depth--; };
+i++;
+如果(depth==0){ 返回值 i; };
+};
+报错("预处理指令括号未闭合");
+返回值 ts.长度()-1;
+};
+声明 pp_line_end(ts,start){
+设 i=start;
+设 ln=ts.获取(start).line;
+假如(i<ts.长度()){
+设 tk=ts.获取(i);
+如果(tk.type==TOK_EOF || tk.type==TOK_SEMI || tk.line!=ln || tk.type==TOK_RBRACE){ 跳出; };
+如果(tk.type==TOK_LPAREN || tk.type==TOK_LBRACKET || tk.type==TOK_LBRACE){
+i=pp_balanced(ts,i);
+}否则{ i++; };
+};
+返回值 i;
+};
+声明 pp_value(ts,start,stop,values,defs){
+设 part=pp_expand(pp_slice(ts,start,stop),defs,0,[0]);
+创建 Token:eof(TOK_EOF,"",ts.获取(start).line,1);
+part.添加(eof);
+如果(part.长度()==1){ 返回值 空; };
+创建 Parser:reader(part);
+设 expr=reader.parse_expr();
+如果(!reader.check(TOK_EOF)){ 返回值 空; };
+// 对普通常量的试探性求值则保留原表达式交给运行时。
+设 value=空;
+尝试{ value=pp_eval(expr,values); }
+捕获(err){ 返回值 空; };
+返回值 value;
+};
+声明 pp_is_directive(ts,i){
+返回值 i+2<ts.长度() && ts.获取(i).type==TOK_IDENT && ts.获取(i).text=="预处理" && ts.获取(i+1).type==TOK_DOT;
+};
+
+类 PPContext {
+公开:
+设 records 存在;
+设 locals 存在;
+设 aliases 存在;
+设 values 存在;
+设 defs 存在;
+设 mode 存在;
+设 width 存在;
+设 precision 存在;
+设 depth 存在;
+设 group 存在;
+设 serial 存在;
+设 active_gpu 存在;
+设 workers 存在;
+设 load 存在;
+构造(){
+records=[]; aliases=[]; values=[]; defs=[]; locals=[];
+mode=atm_mode; width=32; precision=6; depth=0; group=0; serial=0;
+active_gpu=atm_gpu_load;
+workers=atm_cores;
+load=atm_load;
+};
+声明 save(enter){
+如果(enter || records.个数()==0 || records[records.个数()-1][0]!=depth){ serial=serial+1; group=serial; };
+设 changes=[];
+records.添加([depth,group,width,precision,mode,active_gpu,changes,pp_entry,workers,load]);
+返回值 changes;
+};
+声明 undo(){
+设 idx=records.个数()-1;
+如果(idx<0){ 返回值 0; };
+设 r=records[idx];
+width=r[2]; precision=r[3]; mode=r[4]; active_gpu=r[5]; pp_entry=r[7];
+workers=r[8]; load=r[9];
+设 changes=r[6];
+设 j=changes.个数()-1;
+假如(j>=0){
+设 change=changes[j];
+字典设置(aliases,change[0],change[1]);
+字典设置(values,change[0],change[2]);
+字典设置(defs,change[0],change[3]);
+j--;
+};
+records.删除(idx);
+如果(idx>0){ group=records[idx-1][1]; }否则{ group=0; };
+返回值 1;
+};
+声明 end_scope(){
+设 current=group;
+假如(group==current && records.个数()>0){ undo(); };
+};
+声明 remember(changes,name){
+changes.添加([name,字典获取(aliases,name),字典获取(values,name),字典获取(defs,name)]);
+};
+声明 push_token(out,tk,member){
+如果(tk.type==TOK_RBRACE){
+假如(records.个数()>0 && records[records.个数()-1][0]>=depth){ undo(); };
+假如(locals.个数()>0 && locals[locals.个数()-1][0]>=depth){
+设 last=locals.个数()-1;
+设 prior=locals[last];
+字典设置(values,prior[1],prior[2]);
+字典设置(aliases,prior[1],prior[3]);
+locals.删除(last);
+};
+如果(depth>0){ depth=depth-1; };
+};
+如果(tk.type==TOK_LBRACE){ depth=depth+1; };
+如果(tk.type==TOK_IDENT && !member){
+设 alias=字典获取(aliases,tk.text);
+如果(alias!=空){ tk.text=alias; };
+};
+tk.pp_width=width;
+tk.pp_precision=precision;
+tk.pp_mode=0;
+如果(mode!=0){
+设 cap=workers;
+如果(cap==0){ cap=64; };
+tk.pp_mode=pp_atm_segment*128+cap;
+如果(mode==2 && tk.type==TOK_LOOP){
+tk.pp_gpu=active_gpu;
+如果(active_gpu==0){ tk.pp_gpu=100; };
+};
+如果(tk.type!=TOK_SEMI && tk.type!=TOK_RBRACE){
+如果(pp_active_mode!=0 && pp_active_mode!=mode){ 报错("ATM 与 ATM+ 不可同时启用"); 返回值 0; };
+pp_active_mode=mode;
+如果(cap>pp_max_workers){ pp_max_workers=cap; };
+如果(load>0 && (pp_cpu_target==0 || load<pp_cpu_target)){ pp_cpu_target=load; };
+如果(active_gpu>pp_gpu_target){ pp_gpu_target=active_gpu; };
+};
+};
+out.添加(tk);
+};
+声明 emit_part(out,ts,start,stop){
+pp_atm_segment++;
+设 part=pp_slice(ts,start,stop);
+如果(defs.个数()>0){ part=pp_expand(part,defs,0,[0]); };
+设 j=0;
+假如(j<part.长度()){
+设 tk=part.获取(j);
+设 member=out.长度()>0 && out.获取(out.长度()-1).type==TOK_DOT;
+如果(!member && (tk.type==TOK_CONST || tk.type==TOK_SET) && j+2<part.长度()){
+设 k=j+1;
+如果(tk.type==TOK_CONST && part.获取(k+1).type==TOK_IDENT){ k++; };
+如果(part.获取(k).type==TOK_IDENT){
+设 key=part.获取(k).text;
+设 val=空;
+如果(tk.type==TOK_CONST && k+2<part.长度() && part.获取(k+1).type==TOK_ASSIGN){
+设 finish=k+2;
+假如(finish<part.长度() && part.获取(finish).type!=TOK_COMMA && part.获取(finish).type!=TOK_SEMI && part.获取(finish).type!=TOK_RBRACE){
+如果(part.获取(finish).type==TOK_LPAREN || part.获取(finish).type==TOK_LBRACKET || part.获取(finish).type==TOK_LBRACE){
+finish=pp_balanced(part,finish);
+如果(g_error_count>0){ 返回值 0; };
+}否则{ finish++; };
+};
+如果(finish>k+2){ val=pp_value(part,k+2,finish,values,defs); };
+};
+如果(val!=空 || 字典获取(values,key)!=空 || 字典获取(aliases,key)!=空){
+locals.添加([depth,key,字典获取(values,key),字典获取(aliases,key)]);
+字典设置(values,key,val);
+字典设置(aliases,key,空);
+};
+};
+};
+如果(mode!=0 && !member && tk.type==TOK_ASYNC){
+报错("第"+tk.line+"行: ATM 与手动异步任务互斥");
+};
+如果(mode!=0 && !member && tk.type==TOK_IDENT && (tk.text=="进程" || tk.text=="线程") && j+2<part.长度() && part.获取(j+1).type==TOK_DOT && (part.获取(j+2).text=="创建" || part.获取(j+2).text=="等待" || part.获取(j+2).text=="合并" || part.获取(j+2).text=="加入") && !pp_gpu_implementation(tk.line)){
+报错("第"+tk.line+"行: ATM 与手动线程管理互斥");
+};
+如果(mode!=0 && !member && tk.type==TOK_IDENT && (tk.text=="GPU向量" || tk.text=="GPU提交" || tk.text=="GPU等待") && j+1<part.长度() && part.获取(j+1).type==TOK_LPAREN && (j==0 || (part.获取(j-1).type!=TOK_FUNC && part.获取(j-1).type!=TOK_DECLARE)) && !pp_gpu_implementation(tk.line)){
+报错("第"+tk.line+"行: ATM 与手动 GPU 调度互斥，请使用向量运算");
+};
+如果(!member && tk.type==TOK_IDENT && tk.text=="向量运算" && j+1<part.长度() && part.获取(j+1).type==TOK_LPAREN){
+设 budget=0;
+如果(mode==2){ budget=active_gpu; 如果(budget==0){ budget=100; }; };
+tk.text="__atl_vector_dispatch";
+push_token(out,tk,0);
+j++;
+push_token(out,part.获取(j),0);
+创建 Token:limit(TOK_INT,""+budget,tk.line,tk.col);
+limit.ival=budget;
+out.添加(limit);
+创建 Token:comma(TOK_COMMA,",",tk.line,tk.col);
+out.添加(comma);
+设 local_cap=1;
+如果(mode!=0){ local_cap=workers; 如果(local_cap==0){ local_cap=64; }; };
+创建 Token:threads(TOK_INT,""+local_cap,tk.line,tk.col);
+threads.ival=local_cap;
+out.添加(threads);
+out.添加(comma);
+pp_gpu_calls=1;
+}否则{ push_token(out,tk,member); };
+j++;
+};
+};
+声明 define_macro(ts,i,changes){
+如果(i+1>=ts.长度() || ts.获取(i).type!=TOK_IDENT || ts.获取(i+1).type!=TOK_LPAREN){
+报错("预处理.函数 需要函数名和参数表"); 返回值 i;
+};
+设 name=ts.获取(i).text;
+设 params=[];
+i=i+2;
+假如(i<ts.长度() && ts.获取(i).type!=TOK_RPAREN){
+如果(ts.获取(i).type!=TOK_IDENT){ 报错("宏形参需要标识符"); 返回值 i; };
+设 pname=ts.获取(i).text;
+设 k=0;
+假如(k<params.个数()){ 如果(params[k]==pname){ 报错("重复宏形参: "+pname); }; k++; };
+params.添加(pname); i++;
+如果(i<ts.长度() && ts.获取(i).type==TOK_COMMA){ i++; }否则{ 跳出; };
+};
+如果(i+1>=ts.长度() || ts.获取(i).type!=TOK_RPAREN || ts.获取(i+1).line!=ts.获取(i).line){
+报错("宏形参表或表达式不完整"); 返回值 i;
+};
+i++;
+设 stop=pp_line_end(ts,i);
+如果(stop==i){ 报错("宏函数缺少表达式"); 返回值 i; };
+设 body=pp_slice(ts,i,stop);
+remember(changes,name);
+字典设置(defs,name,[params,body.data]);
+返回值 stop;
+};
+声明 define_vars(out,ts,i,d,changes){
+设 constant=d.type==TOK_CONST;
+设 stop=i;
+如果(constant){ stop=pp_line_end(ts,i); }
+否则{
+如果(ts.获取(i).type!=TOK_LPAREN){ 报错("预处理类型声明缺少参数表"); 返回值 i; };
+stop=pp_balanced(ts,i)-1;
+i++;
+};
+如果(i>=stop){ 报错("预处理声明缺少变量"); 返回值 i; };
+假如(i<stop){
+设 name=ts.获取(i).text;
+如果(ts.获取(i).type!=TOK_IDENT){ 报错("预处理声明需要变量名"); 返回值 i; };
+设 alias="__atl_pp_"+pp_unit+"_"+i+"_"+name;
+i++;
+如果(i<stop && ts.获取(i).type==TOK_ASSIGN){ i++; }
+又如果(!constant){ 报错("预处理声明缺少赋值: "+name); 返回值 i; };
+设 e=i;
+假如(e<stop && ts.获取(e).type!=TOK_COMMA){
+如果(ts.获取(e).type==TOK_LPAREN || ts.获取(e).type==TOK_LBRACKET){ e=pp_balanced(ts,e); }否则{ e++; };
+};
+如果(i==e){ 报错("预处理声明缺少初值: "+name); 返回值 i; };
+设 value=pp_value(ts,i,e,values,defs);
+如果(value==空){ 报错("预处理初值必须是常量表达式: "+name); 返回值 i; };
+创建 Token:kw(d.type,d.text,d.line,d.col);
+创建 Token:id(TOK_IDENT,alias,d.line,d.col);
+创建 Token:eq(TOK_ASSIGN,"=",d.line,d.col);
+创建 Token:semi(TOK_SEMI,";",d.line,d.col);
+push_token(out,kw,0); push_token(out,id,0); out.添加(eq);
+emit_part(out,ts,i,e);
+out.添加(semi);
+remember(changes,name);
+字典设置(aliases,name,alias);
+如果(d.text=="字符" || d.text=="字符串"){ value=""+value; };
+字典设置(values,name,value);
+i=e+1;
+};
+如果(constant){ 返回值 stop; };
+返回值 stop+1;
+};
+};
+
+// 分隔符只在最外层生效，允许常量、宏调用和带括号的整数表达式。
+声明 pp_atm_args(ts,start,stop,state,plus){
+设 spec="(";
+设 i=start;
+设 need_group=plus;
+假如(i<stop){
+如果(need_group){
+如果(i+1>=stop || ts.获取(i).type!=TOK_IDENT || ts.获取(i+1).type!=TOK_COLON){
+报错("ATM+ 参数格式: c:核心数[,负载];g:负载"); 返回值 "";
+};
+spec=spec+ts.获取(i).text+":";
+i=i+2;
+need_group=0;
+};
+设 first=i;
+假如(i<stop && ts.获取(i).type!=TOK_COMMA && ts.获取(i).type!=TOK_SEMI){
+如果(ts.获取(i).type==TOK_LPAREN){ i=pp_balanced(ts,i); }否则{ i++; };
+};
+如果(i==first || i>stop){ 报错("ATM 参数不能为空"); 返回值 ""; };
+设 v=pp_value(ts,first,i,state.values,state.defs);
+如果(原始标签(v)!=2){ 报错("ATM 参数必须是整数常量表达式"); 返回值 ""; };
+spec=spec+v;
+如果(i<stop){
+need_group=ts.获取(i).type==TOK_SEMI;
+如果((need_group && !plus) || i+1==stop){ 报错("ATM 参数分隔符无效"); 返回值 ""; };
+spec=spec+ts.获取(i).text;
+i++;
+};
+};
+返回值 spec+")";
+};
+声明 pp_process(ts){
+创建 PPContext:state();
+创建 ArrayList:out;
+设 i=0;
+设 enter=0;
+设 last=ts.长度()-1;
+假如(i<last && g_error_count==0){
+如果(!pp_is_directive(ts,i)){
+设 start=i;
+假如(i<last && !pp_is_directive(ts,i)){ i++; };
+state.emit_part(out,ts,start,i);
+继续;
+};
+i=i+2;
+如果(ts.获取(i).type==TOK_MINUS && i<last){ i++; };
+设 d=ts.获取(i);
+i++;
+如果(i>last){ 报错("预处理缺少指令名"); 跳出; };
+如果(d.text=="结束"){ state.end_scope(); }
+又如果(d.type==TOK_IF){
+如果(ts.获取(i).type!=TOK_LPAREN){ 报错("预处理.如果 需要条件表达式"); 跳出; };
+设 stop=pp_balanced(ts,i);
+如果(stop>=last || ts.获取(stop).type!=TOK_COLON){ 报错("预处理.如果 缺少冒号"); 跳出; };
+设 cond=pp_value(ts,i+1,stop-1,state.values,state.defs);
+如果(cond==空){ 报错("第"+d.line+"行: 预处理条件不是可求值的常量表达式"); 跳出; };
+i=stop+1;
+如果(!cond){
+state.undo();
+i=pp_line_end(ts,i);
+}又如果(pp_is_directive(ts,i)){ enter=1; 继续; }
+否则{ 继续; };
+}否则{
+设 changes=state.save(enter);
+enter=0;
+如果(d.type==TOK_FUNC){ i=state.define_macro(ts,i,changes); }
+又如果(d.type==TOK_CONST || d.text=="整数" || d.text=="浮数" || d.text=="浮点数" || d.text=="字符" || d.text=="字符串"){
+i=state.define_vars(out,ts,i,d,changes);
+}又如果(d.text=="ATM"){
+设 spec="ATM";
+如果(ts.获取(i).type==TOK_PLUS){ spec="ATM+"; i++; };
+如果(ts.获取(i).type==TOK_LPAREN){
+设 finish=pp_balanced(ts,i);
+如果(g_error_count>0){ 跳出; };
+spec=spec+pp_atm_args(ts,i+1,finish-1,state,spec=="ATM+");
+如果(g_error_count>0){ 跳出; };
+i=finish;
+};
+atm_mode=state.mode;
+atm_config(spec);
+state.mode=atm_mode;
+state.active_gpu=atm_gpu_load;
+state.workers=atm_cores;
+state.load=atm_load;
+}又如果(d.text=="入口"){
+如果(ts.获取(i).type!=TOK_IDENT){ 报错("入口需要函数名"); 跳出; };
+pp_entry=ts.获取(i).text; i++;
+如果(i+1<last && ts.获取(i).type==TOK_LPAREN && ts.获取(i+1).type==TOK_RPAREN){ i=i+2; };
+}又如果(d.text=="数长" || d.text=="浮点数长"){
+如果(ts.获取(i).type!=TOK_LPAREN){ 报错("数长指令缺少括号"); 跳出; };
+设 right=pp_balanced(ts,i);
+如果(d.text=="数长"){
+如果(right!=i+3 || (ts.获取(i+1).text!="长" && ts.获取(i+1).text!="短")){ 报错("数长只能取长或短"); 跳出; };
+state.width=32; 如果(ts.获取(i+1).text=="短"){ state.width=16; };
+}否则{
+设 places=pp_value(ts,i+1,right-1,state.values,state.defs);
+如果(原始标签(places)!=2 || places<0 || places>15){ 报错("浮点数长必须是 0..15 的整数"); 跳出; };
+state.precision=places;
+};
+i=right;
+}否则{ 报错("第"+d.line+"行: 未知预处理指令 "+d.text); };
+};
+如果(i<last && ts.获取(i).type==TOK_SEMI){ i++; };
+};
+out.添加(ts.获取(last));
+atm_mode=pp_active_mode;
+atm_cores=pp_max_workers;
+atm_load=pp_cpu_target;
+atm_gpu_load=pp_gpu_target;
+返回值 out;
+};

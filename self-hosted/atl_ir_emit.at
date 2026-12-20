@@ -1,0 +1,925 @@
+// 将 IR 指令转换为 Windows x64 汇编，分配寄存器和栈槽。
+引用.文件(./atl_ir_opt.at);
+
+// 发射上下文
+类 EmitCtx {
+公开:
+    设 sb 存在;        // 输出缓冲
+    设 fname 存在;     // 当前函数名
+    设 nvregs 存在;
+    设 opt 存在;       // 优化等级：0 = 全栈槽；1 = 线性扫描寄存器分配
+    设 分配 存在;      // 分配表 [vreg, 寄存器名]（opt>=1 时有效）
+    设 寄存器 存在;    // 本函数用到的物理寄存器名列表（序言 push 顺序）
+    设 frame 存在;     // 本函数帧大小（ret 时用它释放局部区）
+    设 gc 存在;        // GC 四参数 [启用, 程度, 广度, 策略]
+    设 dcs 存在;       // 1 = DCS 无盒快帧（跳过 gc_push/pop 与安全点轮询）
+设 sf序号 存在;    // 本函数内安全点序号（从 0 起，与 收集安全点 的编号一致）
+设 phi边号 存在;
+设 div_id 存在;
+设 cur_block 存在;
+构造(){
+sb = 创建 StringBuffer();
+fname = "";
+nvregs = 0;
+opt = 0;
+frame = 0;
+dcs = 0;
+sf序号 = 0;
+cur_block = 0;
+phi边号 = 0;
+div_id = 0;
+        // 改由顶层声明 发函数级 在创建之后赋值。
+    };
+};
+
+// 虚拟寄存器 → 栈槽偏移串（含负号，如 "-8"）
+声明 槽(v){
+    设 off = 0 - (8 * (v + 1));
+    返回值 "" + off;
+};
+
+// 虚拟寄存器 → 栈槽距 rbp 的正位移（用于根图数据表，避免数据段出现负字面量）
+声明 槽距(v){
+    返回值 "" + (8 * (v + 1));
+};
+
+// 该虚拟寄存器当前是否驻留在物理寄存器里
+声明 在寄存器(c, v){
+    设 i = 0;
+    假如(i < c.分配.长度()){
+        如果(c.分配[i][0] == v){
+            返回值 1;
+        };
+        i = i + 1;
+    };
+    返回值 0;
+};
+
+// 该虚拟寄存器驻留的寄存器名；不在寄存器里则返回空串
+声明 寄存器名(c, v){
+    设 i = 0;
+    假如(i < c.分配.长度()){
+        如果(c.分配[i][0] == v){
+            返回值 c.分配[i][1];
+        };
+        i = i + 1;
+    };
+    返回值 "";
+};
+
+// 虚拟寄存器 → 该值此刻所在的位置（指令操作数形态）
+// 读与写共用这一个函数：mov rax, <位置> 与 mov <位置>, rax 两种形态
+// 对寄存器和内存都成立，因此全发射器只需这一处判断。
+声明 IR操作数(c, v){
+    设 i = 0;
+    假如(i < c.分配.长度()){
+        如果(c.分配[i][0] == v){
+            返回值 c.分配[i][1];
+        };
+        i = i + 1;
+    };
+    返回值 "[rbp " + 槽(v) + "]";
+};
+
+声明 发出(c, s){
+    c.sb.追加("    " + s);
+    c.sb.追加换行();
+    返回值 0;
+};
+
+// 参数寄存器名（Windows x64 前 4 个整型参数）
+声明 参数寄存器(i){
+    如果(i == 0){ 返回值 "rcx"; };
+    如果(i == 1){ 返回值 "rdx"; };
+    如果(i == 2){ 返回值 "r8"; };
+    如果(i == 3){ 返回值 "r9"; };
+    返回值 "";
+};
+
+声明 暂存寄存器(i){
+    如果(i == 0){ 返回值 "r10"; };
+    如果(i == 1){ 返回值 "r11"; };
+    如果(i == 2){ 返回值 "rax"; };
+    如果(i == 3){ 返回值 "r9"; };
+    返回值 "r10";
+};
+
+// 该 op 是否为双目运算
+声明 是双目(op){
+    如果(op == "add" || op == "sub" || op == "mul" || op == "div"){
+        返回值 1;
+    };
+    如果(op == "and" || op == "or" || op == "xor"){
+        返回值 1;
+    };
+    返回值 0;
+};
+
+// 双目运算的助记符
+声明 双目助记(op){
+    如果(op == "add"){ 返回值 "add"; };
+    如果(op == "sub"){ 返回值 "sub"; };
+    如果(op == "mul"){ 返回值 "imul"; };
+    如果(op == "div"){ 返回值 "idiv"; };
+    如果(op == "and"){ 返回值 "and"; };
+    如果(op == "or"){ 返回值 "or"; };
+    如果(op == "xor"){ 返回值 "xor"; };
+    返回值 "nop";
+};
+
+// 单条指令
+// IR 里 phi v<dst> v<src> B<pred>=v<val> ... 表示"从 pred 进来时 dst 取 val"。
+// 借用临时栈保存源值，反序写回，不改变栈帧寻址，也不跨越调用。
+声明 发phi拷贝(c, f, target){
+    如果(target < 0 || target >= f.blocks.长度()){ 返回值 0; };
+    设 tb = f.blocks[target];
+    如果(tb.长度() == 0 || tb[0].op != "phi"){ 返回值 0; };
+    设 目标槽 = [];
+    设 j = 0;
+    假如(j < tb.长度() && tb[j].op == "phi"){
+        设 pi = tb[j];
+        设 k = 0;
+        假如(k < pi.roots.长度()){
+            设 pr = pi.roots[k];
+            如果(pr[0] == c.cur_block){
+                设 源 = IR操作数(c, pr[1]);
+                设 目的 = IR操作数(c, pi.dst);
+                如果(源 != 目的){
+                    发出(c, "mov rax, " + 源 + "  ; phi: 从 B" + c.cur_block);
+                    发出(c, "push rax");
+                    目标槽.添加(目的);
+                };
+                跳出;
+            };
+            k = k + 1;
+        };
+        j = j + 1;
+    };
+    j = 目标槽.长度();
+    假如(j > 0){
+        j = j - 1;
+        发出(c, "pop rax");
+        发出(c, "mov " + 目标槽[j] + ", rax  ; phi");
+    };
+    返回值 0;
+};
+声明 IR发算术(c,op,dst,src){
+    发出(c, 双目助记(op)+" "+dst+", "+src);
+    如果(op=="add" || op=="sub" || op=="mul"){ 发出(c,"jo rt_panic_overflow"); };
+    返回值 0;
+};
+声明 发指令(c, f, ins){
+    如果(ins.op == "phi"){ 返回值 0; };
+    设 op = ins.op;
+
+    // 常量装载：const vD imm
+    如果(op == "const"){
+        如果(ins.imm==0-9223372036854775807-1){ 发出(c, "mov rax, 0x8000000000000000"); }
+        否则{ 发出(c, "mov rax, " + ins.imm); };
+        发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        返回值 0;
+    };
+
+    // 分配：alloc vD size kind
+    如果(op == "alloc"){
+        如果(ins.kind == IRK_STACK){
+            // 栈分配：直接取一个帧内地址（-O0 下与变量槽同域）
+            发出(c, "lea rax, [rbp " + 槽(ins.dst) + "]");
+            发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+            返回值 0;
+        };
+        // 堆分配：程序开始处会调 atl_lib_init 设好堆句柄
+        发出(c, "mov rcx, " + ins.imm);
+        发出(c, "sub rsp, 32");
+        发出(c, "call " + IR_SYM_MALLOC);
+        发出(c, "add rsp, 32");
+        发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        返回值 0;
+    };
+
+    // 传送：mov vD vS
+    如果(op == "mov"){
+        如果(ins.src!=IR_NONE && 在寄存器(c,ins.dst)){
+            设 dst=寄存器名(c,ins.dst),src=IR操作数(c,ins.src);
+            如果(dst!=src){ 发出(c,"mov "+dst+", "+src); };
+            返回值 0;
+        };
+        如果(ins.src == IR_NONE){
+            发出(c, "mov rax, " + ins.imm);
+        }否则{
+            发出(c, "mov rax, " + IR操作数(c, ins.src));
+        };
+        发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        返回值 0;
+    };
+
+    如果(op == "load"){
+        如果(c.opt >= 3 && 在寄存器(c, ins.src) == 1){
+            设 Sv = 寄存器名(c, ins.src);
+            如果(在寄存器(c, ins.dst) == 1){
+                发出(c, "mov " + 寄存器名(c, ins.dst) + ", [" + Sv + " + " + ins.imm + "]");
+                返回值 0;
+            };
+            发出(c, "mov rax, [" + Sv + " + " + ins.imm + "]");
+            发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+            返回值 0;
+        };
+        发出(c, "mov rax, " + IR操作数(c, ins.src));
+        发出(c, "mov rax, [rax + " + ins.imm + "]");
+        发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        返回值 0;
+    };
+
+    如果(op == "store"){
+        如果(c.opt >= 3 && 在寄存器(c, ins.dst) == 1){
+            设 Dv = 寄存器名(c, ins.dst);
+            如果(在寄存器(c, ins.src) == 1){
+                发出(c, "mov [" + Dv + " + " + ins.imm + "], " + 寄存器名(c, ins.src));
+                返回值 0;
+            };
+            发出(c, "mov rcx, " + IR操作数(c, ins.src));
+            发出(c, "mov [" + Dv + " + " + ins.imm + "], rcx");
+            返回值 0;
+        };
+        发出(c, "mov rax, " + IR操作数(c, ins.dst));
+        发出(c, "mov rcx, " + IR操作数(c, ins.src));
+        发出(c, "mov [rax + " + ins.imm + "], rcx");
+        返回值 0;
+    };
+
+    // 双目：vD = vA op vB
+    如果(是双目(op)){
+        如果(c.opt >= 2 && op != "div" && 在寄存器(c, ins.dst) == 1){
+            设 A = IR操作数(c, ins.src);
+            设 B = IR操作数(c, ins.src2);
+            设 D = IR操作数(c, ins.dst);
+            设 RS = 寄存器名(c, ins.src);
+            设 R2 = 寄存器名(c, ins.src2);
+            如果(R2 == D){
+                如果(RS == D){
+                    IR发算术(c,op,D,D);
+                    返回值 0;
+                };
+                发出(c, "mov r10, " + B);
+                发出(c, "mov " + D + ", " + A);
+                IR发算术(c,op,D,"r10");
+                返回值 0;
+            };
+            如果(RS == D){
+                // dst == src：省掉自搬移
+                IR发算术(c,op,D,B);
+                返回值 0;
+            };
+            发出(c, "mov " + D + ", " + A);
+            IR发算术(c,op,D,B);
+            返回值 0;
+        };
+        发出(c, "mov rax, " + IR操作数(c, ins.src));
+        如果(op == "div"){
+            设 div_label=f.name+"_div_"+c.div_id;
+            c.div_id=c.div_id+1;
+            发出(c, "mov rcx, " + IR操作数(c, ins.src2));
+            发出(c, "test rcx, rcx");
+            发出(c, "jz rt_panic_div0");
+            发出(c, "cmp rcx, -1");
+            发出(c, "jne "+div_label);
+            发出(c, "neg rax");
+            发出(c, "jo rt_panic_overflow");
+            发出(c, "jmp "+div_label+"_done");
+            发出(c, div_label+":");
+            发出(c, "cqo");
+            发出(c, "idiv rcx");
+            发出(c, div_label+"_done:");
+        }否则{
+            发出(c, "mov rcx, " + IR操作数(c, ins.src2));
+            IR发算术(c,op,"rax","rcx");
+        };
+        发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        返回值 0;
+    };
+
+    // 比较：cmp vD vA vB （vD 存 -1/0/1）
+    // 之后的 xor eax,eax 会把 A 抹掉、setg al 也会污染 A 的高位。
+    如果(op == "cmp"){
+        如果(c.opt >= 3){
+            设 A = IR操作数(c, ins.src);
+            设 B = IR操作数(c, ins.src2);
+            设 D = IR操作数(c, ins.dst);
+            设 RS = 寄存器名(c, ins.src);
+            如果(RS == ""){
+                发出(c, "mov r10, " + A);
+                RS = "r10";
+            };
+            发出(c, "xor eax, eax");
+            发出(c, "xor edx, edx");
+            发出(c, "cmp " + RS + ", " + B);
+            发出(c, "setg al");
+            发出(c, "setl dl");
+            发出(c, "sub rax, rdx");
+            发出(c, "mov " + D + ", rax");
+            返回值 0;
+        };
+        发出(c, "mov rax, " + IR操作数(c, ins.src));
+        发出(c, "mov rcx, " + IR操作数(c, ins.src2));
+        发出(c, "cmp rax, rcx");
+        发出(c, "mov rdx, 0");
+        发出(c, "mov rax, 0");
+        发出(c, "setg al");
+        发出(c, "mov rdx, 0");
+        发出(c, "setl dl");
+        发出(c, "sub rax, rdx");
+        发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        返回值 0;
+    };
+
+// 块标签由 发函数 以 "<fname>_B<bi>" 形式发射；target 是块下标，不是 vreg。
+// jz/jnz 的判定值取 src 槽：cmp 的结果是 -1/0/1，故 test 后 jz 即"相等"。
+如果(op == "jmp"){
+发phi拷贝(c, f, ins.target);
+发出(c, "jmp " + f.name + "_B" + ins.target);
+返回值 0;
+};
+    如果(op == "jz" || op == "jnz"){
+        如果(ins.src != IR_NONE){
+            如果(c.opt >= 3 && 在寄存器(c, ins.src) == 1){
+                设 Sv = 寄存器名(c, ins.src);
+                发出(c, "test " + Sv + ", " + Sv);
+            } 否则 {
+                发出(c, "mov rax, " + IR操作数(c, ins.src));
+                发出(c, "test rax, rax");
+            };
+        };
+// 有 phi 的条件边必须拆开；无条件写回会破坏未选路径的活跃值。
+设 目标块 = f.blocks[ins.target];
+如果(目标块.长度() > 0 && 目标块[0].op == "phi"){
+    设 略过 = f.name + "_phi_skip_" + c.phi边号;
+    c.phi边号 = c.phi边号 + 1;
+    如果(op == "jz"){ 发出(c, "jnz " + 略过); }否则{ 发出(c, "jz " + 略过); };
+    发phi拷贝(c, f, ins.target);
+    发出(c, "jmp " + f.name + "_B" + ins.target);
+    c.sb.追加(略过 + ":");
+    c.sb.追加换行();
+}否则{
+    发出(c, op + " " + f.name + "_B" + ins.target);
+};
+返回值 0;
+};
+
+    // 移位：shl/shr vD vA imm
+    如果(op == "shl" || op == "shr"){
+        发出(c, "mov rax, " + IR操作数(c, ins.src));
+        发出(c, "mov rcx, " + ins.imm);
+        如果(op == "shl"){
+            发出(c, "shl rax, cl");
+        }否则{
+            发出(c, "sar rax, cl");
+        };
+        发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        返回值 0;
+    };
+
+    // 取符号地址：lea vD sym
+    如果(op == "lea"){
+        发出(c, "lea rax, [" + ins.sym + "]");
+        发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        返回值 0;
+    };
+
+    // 调用：call vD sym nargs kind
+    如果(op == "call"){
+        // 即 args 存在 vreg 连续区间 [args_base .. args_base+nargs)，
+        // args_base 记录在 ins.src（IR_NONE 表示无参数）。
+如果(ins.src != IR_NONE){
+设 na = ins.imm;
+设 k = 0;
+假如(k < na){
+	设 pr = 参数寄存器(k);
+	如果(pr != ""){
+// 规则：ins.args 非空时以它为准（逐槽取），否则回落到连续区间（旧行为不变）。
+设 av = ins.src + k;
+如果(ins.args.长度() > k){ av = ins.args.获取(k); };
+// 先装到暂存，再搬到目标寄存器（避免覆盖）
+发出(c, "mov " + 暂存寄存器(k) + ", " + IR操作数(c, av));
+		};
+k = k + 1;
+};
+            // 所有参数已进暂存，再搬进目标寄存器
+            k = 0;
+            假如(k < na){
+                设 pr2 = 参数寄存器(k);
+                如果(pr2 != ""){
+                    发出(c, "mov " + pr2 + ", " + 暂存寄存器(k));
+                }否则{
+                    发出(c, "; TODO 第 " + k + " 个参数超出寄存器约定（栈传参未实现）");
+                };
+                k = k + 1;
+            };
+        };
+        如果(ins.kind == IRCC_INTERNAL){
+            发出(c, "; call-internal " + ins.sym);
+        };
+        // Win64 影子空间：被调方可用 [rsp..rsp+31]，必须由调用方预留
+        发出(c, "sub rsp, 32");
+        发出(c, "call " + ins.sym);
+        发出(c, "add rsp, 32");
+        如果(ins.dst != IR_NONE){
+            发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        };
+        返回值 0;
+    };
+
+    // 直接调用：callraw vD sym （参数已备在 rcx/rdx/r8/r9）
+    如果(op == "callraw"){
+        发出(c, "; callraw " + ins.sym + " (参数已备)");
+        发出(c, "sub rsp, 32");
+        发出(c, "call " + ins.sym);
+        发出(c, "add rsp, 32");
+        如果(ins.dst != IR_NONE){
+            发出(c, "mov " + IR操作数(c, ins.dst) + ", rax");
+        };
+        返回值 0;
+    };
+
+    // 安全点：safepoint，根图随指令携带（精确根集）
+    如果(op == "safepoint"){
+        // 默认不发安全点代码。
+        设 sl = "; safepoint nroots=" + ins.imm + " 栈距[";
+        设 ri = 0;
+        假如(ri < ins.roots.长度()){
+            如果(ri > 0){
+                sl = sl + ",";
+            };
+            sl = sl + 槽距(ins.roots[ri]);
+            ri = ri + 1;
+        };
+        发出(c, sl + "]");
+        设 序号 = c.sf序号;
+        c.sf序号 = c.sf序号 + 1;
+        设 启用 = c.gc[0];
+        设 程度 = c.gc[1];
+        设 广度 = c.gc[2];
+        设 策略 = c.gc[3];
+        如果(程度 < 1){
+            程度 = 1;
+        };
+        如果(启用 >= 1 && 策略 >= 1){
+            如果(序号 % 程度 == 0){
+                设 图名 = "__ir_sf_" + c.fname + "_" + 序号;
+                如果(广度 >= 1){
+                    发出(c, "lea rcx, [" + 图名 + "]");
+                } 否则 {
+                    发出(c, "xor ecx, ecx");
+                };
+                如果(策略 == 1){
+                    发出(c, "mov [__ir_gc_curmap], rcx");
+                    设 跳标 = "__ir_spk_" + c.fname + "_" + 序号;
+                    发出(c, "cmp qword [rt_gc_need_collect], 0");
+                    发出(c, "jz " + 跳标);
+                    发出(c, "sub rsp, 32");
+                    发出(c, "call atl_gc_collect");
+                    发出(c, "add rsp, 32");
+                    发出(c, 跳标 + ":");
+                } 否则 {
+                    发出(c, "sub rsp, 32");
+                    发出(c, "call atl_gc_collect");
+                    发出(c, "add rsp, 32");
+                };
+            } 否则 {
+                发出(c, "; safepoint 序号 " + 序号 + " 被程度 " + 程度 + " 跳过");
+            };
+        };
+        返回值 0;
+    };
+
+    // 返回：ret vS
+    如果(op == "ret"){
+        如果(ins.src != IR_NONE){
+            发出(c, "mov rax, " + IR操作数(c, ins.src));
+        }否则{
+            发出(c, "xor eax, eax");
+        };
+        设 P = c.寄存器.长度();
+        如果(P == 0){
+            发出(c, "mov rsp, rbp");
+        } 否则 {
+            设 q = P - 1;
+            假如(q >= 0){
+                发出(c, "pop " + c.寄存器[q]);
+                q = q - 1;
+            };
+            发出(c, "add rsp, " + c.frame);
+        };
+        发出(c, "pop rbp");
+        发出(c, "ret");
+        返回值 0;
+    };
+
+    // 未实现
+    发出(c, "; TODO 未实现的 IR 指令: " + op);
+    返回值 0;
+};
+
+// 整个函数
+// opt = 0：每个虚拟寄存器固定落在栈槽 [rbp - 8*(N+1)]
+//          其余留在栈槽；序言 push、ret 时 pop 用到的寄存器。
+声明 发函数级gc(f, opt, gc, dcs){
+    设 优 = [0, 0, 0, 0, 0];
+    如果(opt >= 1){
+        优 = IR优化函数(f);
+    };
+    设 c = 创建 EmitCtx();
+    // 列表字段在顶层声明里赋值，不放构造函数（见 EmitCtx.构造 的注释）
+    c.分配 = [];
+    c.寄存器 = [];
+    c.gc = gc;
+    c.dcs = dcs;
+    如果(dcs == 1){
+        c.gc = [0, gc[1], gc[2], gc[3]];
+    };
+    c.fname = f.name;
+    c.nvregs = f.nvregs;
+    c.opt = opt;
+
+    // 寄存器分配（opt>=1）
+    设 溢出数 = 0;
+    设 钉住数 = 0;
+    如果(opt >= 1){
+        设 ar = f.分配寄存器图着色();
+        设 分配表 = ar[0];
+        设 溢出表 = ar[1];
+        // 分配表项 [vreg, 寄存器下标, 寄存器名] → c.分配 只留 [vreg, 寄存器名]
+        设 ai = 0;
+        假如(ai < 分配表.长度()){
+            c.分配.添加([分配表[ai][0], 分配表[ai][2]]);
+            如果(列表含(c.寄存器, 分配表[ai][2]) == 0){
+                c.寄存器.添加(分配表[ai][2]);
+            };
+            ai = ai + 1;
+        };
+        溢出数 = 溢出表.长度();
+        // 钉住 = 安全点根：强制留栈，既不在分配表也不在溢出表。
+        // 不把它报出来，读者会以为"分配 + 溢出 ≠ vreg 总数"是漏值。
+        钉住数 = ar[3].长度();
+    };
+
+    c.sb.追加("; ---- IR 发射: " + f.name + " (nvregs=" + f.nvregs
+              + ", opt=" + opt + ", 入寄存器=" + c.分配.长度()
+              + ", 溢出=" + 溢出数 + ", 钉住=" + 钉住数
+              + ", IR优化 轮=" + 优[0] + " 删除=" + 优[1] + " 折叠=" + 优[2]
+              + " 内联=" + 优[3] + " CSE=" + 优[4] + ") ----");
+    c.sb.追加换行();
+    c.sb.追加("global " + f.name);
+    c.sb.追加换行();
+    c.sb.追加(f.name + ":");
+    c.sb.追加换行();
+    c.sb.追加("    push rbp");
+    c.sb.追加换行();
+    c.sb.追加("    mov rbp, rsp");
+    c.sb.追加换行();
+    // 帧大小：nvregs*8（对齐到 16）
+    设 frame = f.nvregs * 8;
+    如果(frame < 32){
+        frame = 32;
+    };
+    设 pad = frame % 16;
+    如果(pad != 0){
+        frame = frame + (16 - pad);
+    };
+    // 栈对齐：push rbp 后 rsp ≡ 0 (mod 16)；再 push P 个寄存器后 ≡ -8P。
+    // 调用点要求 rsp ≡ 0，故 P 为奇数时把帧多留 8 字节补回来。
+    设 P = c.寄存器.长度();
+    如果(P % 2 != 0){
+        frame = frame + 8;
+    };
+    c.frame = frame;
+    c.sb.追加("    sub rsp, " + frame);
+    c.sb.追加换行();
+    设 ri = 0;
+    假如(ri < P){
+        c.sb.追加("    push " + c.寄存器[ri]);
+        c.sb.追加换行();
+        ri = ri + 1;
+    };
+    // 入参溢写：v0..v3 即前 4 个入参
+    设 npar = f.nvregs;
+    如果(npar > 4){ npar = 4; };
+    设 pi = 0;
+    假如(pi < npar){
+        发出(c, "mov " + IR操作数(c, pi) + ", " + 参数寄存器(pi));
+        pi = pi + 1;
+    };
+
+    // 掩码取全 1：与本函数帧内的 vreg 槽一一对应，策略与 text 出口相同（保守）。
+
+设 bi = 0;
+假如(bi < f.blocks.长度()){
+c.sb.追加(f.name + "_B" + bi + ":");
+c.sb.追加换行();
+c.cur_block = bi;
+设 ii = 0;
+假如(ii < f.blocks[bi].长度()){
+发指令(c, f, f.blocks[bi][ii]);
+ii = ii + 1;
+};
+// 块尾若没有显式终结指令，下一块也可能有需要写回的 phi。
+如果(bi + 1 < f.blocks.长度()){
+    设 尾指令 = "";
+    如果(ii > 0){ 尾指令 = f.blocks[bi][ii - 1].op; };
+    如果(尾指令 != "jmp" && 尾指令 != "ret"){ 发phi拷贝(c, f, bi + 1); };
+};
+bi = bi + 1;
+};
+
+    c.sb.追加("; ---- 发射结束: " + f.name + " ----");
+    c.sb.追加换行();
+    // 把本函数的安全点根图数据表与 curmap 槽一并发出。
+    设 sfl = 收集安全点f(f);
+    设 si2 = 0;
+    假如(si2 < sfl.长度()){
+        设 ent = sfl[si2];
+        设 offs2 = ent[1];
+        c.sb.追加("section .data");
+        c.sb.追加换行();
+        c.sb.追加("global " + ent[0]);
+        c.sb.追加换行();
+        c.sb.追加(ent[0] + ": dq " + offs2.长度());
+        c.sb.追加换行();
+        设 oi = 0;
+        假如(oi < offs2.长度()){
+            c.sb.追加("    dq " + offs2[oi]);
+            c.sb.追加换行();
+            oi = oi + 1;
+        };
+        c.sb.追加("    dq 0");
+        c.sb.追加换行();
+        c.sb.追加("section .text");
+        c.sb.追加换行();
+        si2 = si2 + 1;
+    };
+    // 本函数用到的字符串字面量（静态串对象）。
+    // 函数独立生成安全点根图和相关数据。
+    设 sli = 0;
+    假如(sli < f.strlits.长度()){
+        设 sent = f.strlits[sli];
+        设 ssym = sent[0];
+        设 stxt = sent[1];
+        c.sb.追加("section .data");
+        c.sb.追加换行();
+        c.sb.追加("global " + ssym);
+        c.sb.追加换行();
+        c.sb.追加(ssym + ": dq 4, " + ssym + "_data  ; ATL_STRING tag=4");
+        c.sb.追加换行();
+        设 bsb = 创建 StringBuffer();
+        bsb.追加(ssym + "_data: db ");
+        设 sfirst = 1;
+        设 sbi = 0;
+        假如(sbi < 10000000){
+            设 sbb = stxt.字节(sbi);
+            如果(sbb == 0){ 跳出; };
+            如果(sfirst == 1){ sfirst = 0; }否则{ bsb.追加(", "); };
+            bsb.追加("" + sbb);
+            sbi = sbi + 1;
+        };
+        如果(sfirst == 1){ bsb.追加("0"); };
+        bsb.追加(", 0");
+        c.sb.追加(bsb.构建());
+        c.sb.追加换行();
+        c.sb.追加("section .text");
+        c.sb.追加换行();
+        sli = sli + 1;
+    };
+    如果(gc[IR_GC_IDX_ENABLE] >= 1 && gc[IR_GC_IDX_STRATEGY] == 1 && sfl.长度() > 0){
+        c.sb.追加("section .data");
+        c.sb.追加换行();
+        c.sb.追加("global " + IR_GC_CURMAP);
+        c.sb.追加换行();
+        c.sb.追加(IR_GC_CURMAP + ": dq 0");
+        c.sb.追加换行();
+        c.sb.追加("section .text");
+        c.sb.追加换行();
+    };
+    返回值 c.sb.构建();
+};
+
+// 兼容：默认 -O0、GC 全关
+声明 发函数级(f, opt){
+    返回值 发函数级gc(f, opt, IR_GC_OFF, 0);
+};
+声明 发函数(f){
+    返回值 发函数级gc(f, 0, IR_GC_OFF, 0);
+};
+
+// 外部符号收集（1.5g：链接器契约）
+声明 符号在列表(lst, s){
+    设 i = 0;
+    假如(i < lst.长度()){
+        如果(lst[i] == s){
+            返回值 1;
+        };
+        i = i + 1;
+    };
+    返回值 0;
+};
+
+声明 是模块内函数(m, s){
+    设 i = 0;
+    假如(i < m.funcs.长度()){
+        如果(m.funcs[i].name == s){
+            返回值 1;
+        };
+        i = i + 1;
+    };
+    返回值 0;
+};
+
+声明 收集外部符号(m, gc){
+    设 out = [];
+    设 用收集 = 0;
+    如果(gc[IR_GC_IDX_ENABLE] >= 1 && gc[IR_GC_IDX_STRATEGY] >= 1){
+        设 有安全点 = 0;
+        设 fi = 0;
+        假如(fi < m.funcs.长度()){
+            如果(m.funcs[fi].safepoints.长度() > 0){
+                有安全点 = 1;
+            };
+            fi = fi + 1;
+        };
+        如果(有安全点 == 1){
+            用收集 = 1;
+            out.添加(IR_SYM_GC_COLLECT);
+            如果(gc[IR_GC_IDX_STRATEGY] == 1){
+                out.添加("rt_gc_need_collect");
+            };
+        };
+    };
+    设 i = 0;
+    假如(i < m.funcs.长度()){
+        设 f = m.funcs[i];
+        设 bi = 0;
+        假如(bi < f.blocks.长度()){
+            设 ii = 0;
+            假如(ii < f.blocks[bi].长度()){
+                设 ins = f.blocks[bi][ii];
+                如果(ins.op=="div" && !符号在列表(out,"rt_panic_div0")){ out.添加("rt_panic_div0"); };
+                如果((ins.op=="add" || ins.op=="sub" || ins.op=="mul" || ins.op=="div") &&
+                   !符号在列表(out,"rt_panic_overflow")){ out.添加("rt_panic_overflow"); };
+                如果(ins.op == "call" || ins.op == "callraw"){
+                    设 s = ins.sym;
+                    如果(s != ""){
+                        如果(是模块内函数(m, s) == 0){
+                            如果(符号在列表(out, s) == 0){
+                                out.添加(s);
+                            };
+                        };
+                    };
+                };
+                // lea 也引用外部符号。
+                如果(ins.op == "lea"){
+                    设 sg = ins.sym;
+                    如果(sg != ""){
+                        // 当成 extern 会 emit extern __ir_str_... 与定义冲突。
+                        如果(sg.以开始("__ir_str_") == 0){
+                            如果(是模块内函数(m, sg) == 0){
+                                如果(符号在列表(out, sg) == 0){
+                                    out.添加(sg);
+                                };
+                            };
+                        };
+                    };
+                };
+                如果(ins.op == "alloc"){
+                    如果(ins.kind != IRK_STACK){
+                        如果(符号在列表(out, IR_SYM_MALLOC) == 0){
+                            out.添加(IR_SYM_MALLOC);
+                        };
+                    };
+                };
+                ii = ii + 1;
+            };
+            bi = bi + 1;
+        };
+        i = i + 1;
+    };
+    返回值 out;
+};
+
+// 安全点精确根图（1.6b）
+// 每个 safepoint 产生一张数据表：
+// __ir_sf_<fname>_<k>:  dq N, 距rbp1, 距rbp2, …, 0
+// 表里存的是距 rbp 的正位移（实际地址 = rbp - 位移），因为同一安全点
+// 在每次栈帧激活里地址都不同，只有相对位移是编译期常量。
+// 与运行时现存机制的关系：__atl_gc_roots 是绝对地址区间表（保守扫描）。
+声明 收集安全点(m){
+    设 out = [];
+    设 i = 0;
+    假如(i < m.funcs.长度()){
+        设 f = m.funcs[i];
+        设 k = 0;
+        设 bi = 0;
+        假如(bi < f.blocks.长度()){
+            设 ii = 0;
+            假如(ii < f.blocks[bi].长度()){
+                设 ins = f.blocks[bi][ii];
+                如果(ins.op == "safepoint"){
+                    设 offs = [];
+                    设 ri = 0;
+                    假如(ri < ins.roots.长度()){
+                        offs.添加(槽距(ins.roots[ri]));
+                        ri = ri + 1;
+                    };
+                    out.添加(["__ir_sf_" + f.name + "_" + k, offs]);
+                    k = k + 1;
+                };
+                ii = ii + 1;
+            };
+            bi = bi + 1;
+        };
+        i = i + 1;
+    };
+    返回值 out;
+};
+
+// 整个模块
+// 单函数版收集器 —— 把 IrFunc 包成临时模块，复用上面的逻辑
+声明 收集安全点f(f){
+    设 tmp = 创建 IrModule();
+    tmp.funcs.添加(f);
+    返回值 收集安全点(tmp);
+};
+声明 发模块级gc(m, opt, gc){
+    设 sb = 创建 StringBuffer();
+    sb.追加("; ===== IR 发射产物（由 atl_ir_emit.at 生成）=====");
+    sb.追加换行();
+    sb.追加("; GC 四参数: 启用=" + gc[IR_GC_IDX_ENABLE]
+            + " 程度=" + gc[IR_GC_IDX_DEGREE]
+            + " 广度=" + gc[IR_GC_IDX_BREADTH]
+            + " 策略=" + gc[IR_GC_IDX_STRATEGY]);
+    sb.追加换行();
+    // 在发射函数之前完成 IR 变换。
+    如果(opt >= 1){
+        设 优 = IR优化模块(m);
+        sb.追加("; IR 优化: 轮=" + 优[0] + " 删除=" + 优[1]
+                + " 折叠=" + 优[2] + " 内联=" + 优[3] + " CSE=" + 优[4]);
+        sb.追加换行();
+    };
+    // extern 先于引用声明
+    设 ex = 收集外部符号(m, gc);
+    设 ei = 0;
+    假如(ei < ex.长度()){
+        sb.追加("extern " + ex[ei]);
+        sb.追加换行();
+        ei = ei + 1;
+    };
+    sb.追加("section .text");
+    sb.追加换行();
+    设 i = 0;
+    假如(i < m.funcs.长度()){
+        sb.追加(发函数级gc(m.funcs[i], opt, gc, 0));
+        i = i + 1;
+    };
+    // 安全点精确根图数据表（放在代码之后，单独一个 .data 段）
+    设 sf = 收集安全点(m);
+    如果(sf.长度() > 0){
+        sb.追加("section .data");
+        sb.追加换行();
+        设 si = 0;
+        假如(si < sf.长度()){
+            设 nm = sf[si][0];
+            设 offs = sf[si][1];
+            sb.追加("; ---- 安全点精确根图 " + nm + "（实际地址 = rbp - 位移，0 结束）----");
+            sb.追加换行();
+            sb.追加("global " + nm);
+            sb.追加换行();
+            sb.追加(nm + ":");
+            sb.追加换行();
+            sb.追加("    dq " + offs.长度());
+            sb.追加换行();
+            设 oi = 0;
+            假如(oi < offs.长度()){
+                sb.追加("    dq " + offs[oi]);
+                sb.追加换行();
+                oi = oi + 1;
+            };
+            sb.追加("    dq 0");
+            sb.追加换行();
+            si = si + 1;
+        };
+    };
+    // "当前根图"全局槽（策略=1 登记用）。放 .data，初始为 0。
+    如果(gc[IR_GC_IDX_ENABLE] >= 1 && gc[IR_GC_IDX_STRATEGY] == 1 && sf.长度() > 0){
+        sb.追加("global " + IR_GC_CURMAP);
+        sb.追加换行();
+        sb.追加(IR_GC_CURMAP + ": dq 0");
+        sb.追加换行();
+    };
+    返回值 sb.构建();
+};
+
+// 兼容旧调用：默认 GC 全关
+声明 发模块级(m, opt){
+    返回值 发模块级gc(m, opt, IR_GC_OFF);
+};
+// 兼容旧调用：默认 -O0
+声明 发模块(m){
+    返回值 发模块级gc(m, 0, IR_GC_OFF);
+};

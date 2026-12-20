@@ -1,0 +1,7 @@
+// GPU 配置与执行能力分开记录
+设 atm_gpu_load = 0;
+声明 atm_gpu_target(v){
+如果(v < 1 || v > 100){ 报错("ATM+ GPU 负载必须在 1..100 之间"); 返回值 0; };
+atm_gpu_load = v;
+返回值 1;
+};

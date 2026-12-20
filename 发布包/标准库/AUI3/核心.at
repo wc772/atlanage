@@ -1,0 +1,387 @@
+// AUI3 对象、共享状态和绘图后端接口。
+
+// C 运行时 ABI（类型化 外部 声明；数值 i64，字符串 s）
+外部("atl_a3_init") 声明 __a3_init(无头: i64) -> i64;
+外部("atl_a3_shutdown") 声明 __a3_shutdown() -> i64;
+外部("atl_a3_should_quit") 声明 __a3_should_quit() -> i64;
+外部("atl_a3_render_active") 声明 __a3_render_active() -> i64;
+外部("atl_a3_limits") 声明 __a3_limits(层: i64, 窗口: i64, 控件: i64, 纹理: i64, 内存MB: i64) -> i64;
+外部("atl_a3_set_strict") 声明 __a3_set_strict(开: i64) -> i64;
+外部("atl_a3_set_debug") 声明 __a3_set_debug(开: i64) -> i64;
+外部("atl_a3_set_backend") 声明 __a3_set_backend(后端: i64) -> i64;
+外部("atl_a3_backend_cap") 声明 __a3_backend_cap(后端: i64) -> i64;
+外部("atl_a3_backend_info") 声明 __a3_backend_info() -> s;
+外部("atl_a3_layer") 声明 __a3_layer(层: i64) -> i64;
+外部("atl_a3_sublayer") 声明 __a3_sublayer(层: i64) -> i64;
+外部("atl_a3_set_parent") 声明 __a3_set_parent(父: i64) -> i64;
+外部("atl_a3_independent") 声明 __a3_independent(开: i64) -> i64;
+外部("atl_a3_create") 声明 __a3_create(宽: i64, 高: i64, 标题: s) -> i64;
+外部("atl_a3_create_ex") 声明 __a3_create_ex(宽: i64, 高: i64, 标题: s, 路径: s) -> i64;
+外部("atl_a3_title") 声明 __a3_title(窗口: i64, 标题: s) -> i64;
+外部("atl_a3_pos") 声明 __a3_pos(窗口: i64, x: i64, y: i64) -> i64;
+外部("atl_a3_size") 声明 __a3_size(窗口: i64, 宽: i64, 高: i64) -> i64;
+外部("atl_a3_border") 声明 __a3_border(窗口: i64, 开: i64) -> i64;
+外部("atl_a3_topmost") 声明 __a3_topmost(窗口: i64, 模式: i64) -> i64;
+外部("atl_a3_visible") 声明 __a3_visible(窗口: i64, 开: i64) -> i64;
+外部("atl_a3_fullscreen") 声明 __a3_fullscreen(窗口: i64, 开: i64) -> i64;
+外部("atl_a3_window_alpha") 声明 __a3_window_alpha(窗口: i64, 透明度: i64) -> i64;
+外部("atl_a3_destroy") 声明 __a3_destroy(窗口: i64) -> i64;
+外部("atl_a3_keep") 声明 __a3_keep(窗口: i64) -> i64;
+外部("atl_a3_hide") 声明 __a3_hide(窗口: i64) -> i64;
+外部("atl_a3_show") 声明 __a3_show(窗口: i64, 激活: i64) -> i64;
+外部("atl_a3_register_hotkey") 声明 __a3_register_hotkey(窗口: i64, 编号: i64, 修饰: i64, 键: i64) -> i64;
+外部("atl_a3_unregister_hotkey") 声明 __a3_unregister_hotkey(窗口: i64, 编号: i64) -> i64;
+外部("atl_a3_clip_children") 声明 __a3_clip_children(开: i64) -> i64;
+外部("atl_a3_owner") 声明 __a3_owner(窗口: i64, 主窗口: i64) -> i64;
+外部("atl_a3_modal") 声明 __a3_modal(窗口: i64, 开: i64) -> i64;
+外部("atl_a3_window_enabled") 声明 __a3_window_enabled(窗口: i64) -> i64;
+外部("atl_a3_find") 声明 __a3_find(路径: s) -> i64;
+外部("atl_a3_id") 声明 __a3_id(窗口: i64) -> i64;
+外部("atl_a3_parent_id") 声明 __a3_parent_id(窗口: i64) -> i64;
+外部("atl_a3_info") 声明 __a3_info(窗口: i64) -> s;
+外部("atl_a3_dpi") 声明 __a3_dpi(窗口: i64) -> i64;
+外部("atl_a3_resolution") 声明 __a3_resolution(窗口或零: i64, 宽: i64, 高: i64) -> i64;
+外部("atl_a3_scale_mode") 声明 __a3_scale_mode(窗口或零: i64, 模式: i64) -> i64;
+外部("atl_a3_canvas") 声明 __a3_canvas(窗口: i64) -> i64;
+外部("atl_a3_physical") 声明 __a3_physical(窗口: i64) -> i64;
+外部("atl_a3_begin") 声明 __a3_begin(窗口: i64) -> i64;
+外部("atl_a3_present") 声明 __a3_present(窗口: i64) -> i64;
+外部("atl_a3_present_all") 声明 __a3_present_all() -> i64;
+外部("atl_a3_frame_lock") 声明 __a3_frame_lock() -> i64;
+外部("atl_a3_frame_unlock") 声明 __a3_frame_unlock() -> i64;
+外部("atl_a3_clear") 声明 __a3_clear(窗口: i64, 色: i64, 透明度: i64) -> i64;
+外部("atl_a3_fill_rect") 声明 __a3_fill_rect(窗口: i64, x: i64, y: i64, 长: i64, 宽: i64, 色: i64, 透明度: i64) -> i64;
+外部("atl_a3_fill_round") 声明 __a3_fill_round(窗口: i64, x: i64, y: i64, 长: i64, 宽: i64, 圆角: i64, 色: i64, 透明度: i64) -> i64;
+外部("atl_a3_stroke_rect") 声明 __a3_stroke_rect(窗口: i64, x: i64, y: i64, 长: i64, 宽: i64, 线宽: i64, 色: i64, 透明度: i64) -> i64;
+外部("atl_a3_line") 声明 __a3_line(窗口: i64, x0: i64, y0: i64, x1: i64, y1: i64, 色: i64, 透明度: i64) -> i64;
+外部("atl_a3_circle") 声明 __a3_circle(窗口: i64, cx: i64, cy: i64, 半径: i64, 色: i64, 透明度: i64) -> i64;
+外部("atl_a3_fill_circle") 声明 __a3_fill_circle(窗口: i64, cx: i64, cy: i64, 半径: i64, 色: i64, 透明度: i64) -> i64;
+外部("atl_a3_polygon") 声明 __a3_polygon(窗口: i64, 点数地址: i64, 点数: i64, 色: i64, 透明度: i64, 填充: i64) -> i64;
+外部("atl_a3_clip_push") 声明 __a3_clip_push(窗口: i64, x: i64, y: i64, 长: i64, 宽: i64) -> i64;
+外部("atl_a3_clip_pop") 声明 __a3_clip_pop(窗口: i64) -> i64;
+外部("atl_a3_text") 声明 __a3_text(窗口: i64, x: i64, y: i64, 字号: i64, 色: i64, 透明度: i64, 字体号: i64, 文本: s, 对齐: i64, 换行: i64, 最大宽: i64) -> i64;
+外部("atl_a3_text_measure") 声明 __a3_text_measure(文本: s, 字号: i64) -> i64;
+外部("atl_a3_text_hit_test") 声明 __a3_text_hit_test(文本: s, 字号: i64, 字体号: i64, px: i64) -> i64;
+外部("atl_a3_text_index_x")  声明 __a3_text_index_x(文本: s, 字号: i64, 字体号: i64, 索引: i64) -> i64;
+外部("atl_a3_font_family") 声明 __a3_font_family(名: s) -> i64;
+外部("atl_a3_font_has") 声明 __a3_font_has(名: s) -> i64;
+外部("atl_a3_font_load") 声明 __a3_font_load(路径: s, 族: s) -> i64;
+外部("atl_a3_read_pixel") 声明 __a3_read_pixel(窗口: i64, x: i64, y: i64) -> i64;
+外部("atl_a3_read_pixel_a") 声明 __a3_read_pixel_a(窗口: i64, x: i64, y: i64) -> i64;
+外部("atl_a3_pixels") 声明 __a3_pixels(窗口: i64, 地址: i64, 上限: i64) -> i64;
+外部("atl_a3_screenshot") 声明 __a3_screenshot(窗口: i64, 路径: s) -> i64;
+外部("atl_a3_image_load") 声明 __a3_image_load(路径: s) -> i64;
+外部("atl_a3_image_size") 声明 __a3_image_size(句柄: i64) -> i64;
+外部("atl_a3_image_draw") 声明 __a3_image_draw(窗口: i64, 句柄: i64, x: i64, y: i64, 长: i64, 宽: i64, 透明度: i64, 圆角: i64) -> i64;
+外部("atl_a3_image_draw_frame") 声明 __a3_image_draw_frame(窗口: i64, 句柄: i64, 帧: i64, x: i64, y: i64, 长: i64, 宽: i64, 透明度: i64, 圆角: i64) -> i64;
+外部("atl_a3_image_frame_count") 声明 __a3_image_frame_count(句柄: i64) -> i64;
+外部("atl_a3_image_frame_delay") 声明 __a3_image_frame_delay(句柄: i64, 帧: i64) -> i64;
+外部("atl_a3_image_free") 声明 __a3_image_free(句柄: i64) -> i64;
+外部("atl_a3_image_cache_clear") 声明 __a3_image_cache_clear() -> i64;
+外部("atl_a3_image_cache_bytes") 声明 __a3_image_cache_bytes() -> i64;
+外部("atl_a3_image_cache_evictions") 声明 __a3_image_cache_evictions() -> i64;
+外部("atl_a3_pump") 声明 __a3_pump() -> i64;
+外部("atl_a3_poll") 声明 __a3_poll(窗口: i64, 地址: i64) -> i64;
+外部("atl_a3_event_count") 声明 __a3_event_count(窗口: i64) -> i64;
+外部("atl_a3_event_type") 声明 __a3_event_type(窗口: i64) -> i64;
+外部("atl_a3_event_key") 声明 __a3_event_key(窗口: i64) -> i64;
+外部("atl_a3_event_x") 声明 __a3_event_x(窗口: i64) -> i64;
+外部("atl_a3_event_y") 声明 __a3_event_y(窗口: i64) -> i64;
+外部("atl_a3_event_ch") 声明 __a3_event_ch(窗口: i64) -> i64;
+外部("atl_a3_event_pop") 声明 __a3_event_pop(窗口: i64) -> i64;
+外部("atl_a3_hit_test") 声明 __a3_hit_test(窗口: i64, x: i64, y: i64) -> i64;
+外部("atl_a3_os_hit_test") 声明 __a3_os_hit_test(窗口: i64, x: i64, y: i64) -> i64;
+外部("atl_a3_clip_set") 声明 __a3_clip_set(文本: s) -> i64;
+外部("atl_a3_clip_get") 声明 __a3_clip_get() -> s;
+外部("atl_a3_state_path") 声明 __a3_state_path() -> s;
+外部("atl_a3_ctl_state_begin") 声明 __a3_ctl_state_begin() -> i64;
+外部("atl_a3_ctl_state_put") 声明 __a3_ctl_state_put(窗口: i64, 类型: s, 名: s, 字段: s, 值: s) -> i64;
+外部("atl_a3_ctl_state_end") 声明 __a3_ctl_state_end() -> i64;
+外部("atl_a3_ctl_state_get") 声明 __a3_ctl_state_get(窗口: i64, 类型: s, 名: s, 字段: s) -> s;
+外部("atl_a3_inject_event") 声明 __a3_inject_event(窗口: i64, 类型: i64, 键: i64, x: i64, y: i64, 字符: i64) -> i64;
+外部("atl_a3_key_down") 声明 __a3_key_down(键: i64) -> i64;
+外部("atl_a3_mouse") 声明 __a3_mouse() -> i64;
+外部("atl_a3_cursor") 声明 __a3_cursor(形状: i64) -> i64;
+外部("atl_a3_focus") 声明 __a3_focus(窗口: i64) -> i64;
+外部("atl_a3_drag") 声明 __a3_drag(窗口: i64, 开: i64) -> i64;
+外部("atl_a3_begin_drag") 声明 __a3_begin_drag(窗口: i64) -> i64;
+外部("atl_a3_minimize") 声明 __a3_minimize(窗口: i64) -> i64;
+外部("atl_a3_maximize") 声明 __a3_maximize(窗口: i64, 开: i64) -> i64;
+外部("atl_a3_ime_text") 声明 __a3_ime_text(窗口: i64) -> s;
+外部("atl_a3_ime_active") 声明 __a3_ime_active(窗口: i64) -> i64;
+外部("atl_a3_ime_cursor") 声明 __a3_ime_cursor(窗口: i64) -> i64;
+外部("atl_a3_ime_result") 声明 __a3_ime_result(窗口: i64) -> s;
+外部("atl_a3_ime_clear_result") 声明 __a3_ime_clear_result(窗口: i64) -> i64;
+外部("atl_a3_inject_ime") 声明 __a3_inject_ime(窗口: i64, 文本: s, 光标: i64, 激活: i64, 提交: s) -> i64;
+外部("atl_a3_task_live") 声明 __a3_task_live() -> i64;
+外部("atl_a3_now_ms") 声明 __a3_now_ms() -> i64;
+外部("atl_a3_sleep") 声明 __a3_sleep(毫秒: i64) -> i64;
+外部("atl_a3_fps") 声明 __a3_fps(窗口: i64, 帧率: i64) -> i64;
+外部("atl_a3_vsync") 声明 __a3_vsync(窗口: i64, 开: i64) -> i64;
+外部("atl_a3_wait_frame") 声明 __a3_wait_frame(窗口: i64) -> i64;
+外部("atl_a3_last_error") 声明 __a3_last_error() -> s;
+外部("atl_a3_fatal") 声明 __a3_fatal(码: i64, 消息: s) -> i64;
+外部("atl_a3_warn") 声明 __a3_warn(码: i64, 消息: s) -> i64;
+外部("atl_a3_log") 声明 __a3_log(消息: s) -> i64;
+外部("atl_a3_debug_overlay") 声明 __a3_debug_overlay() -> s;
+
+// 常量
+设 适应 = 0;
+设 拉伸 = 1;
+设 裁剪 = 2;
+设 原始 = 3;
+
+设 置顶 = 1;
+设 普通 = 0;
+设 跟随焦点 = 2;
+
+设 ESC = 27;
+设 回车 = 13;
+设 退格 = 8;
+设 制表 = 9;
+设 左 = 1;
+设 右 = 2;
+设 中 = 3;
+
+// 全局状态
+// 由 A3_确保表() 在使用前懒创建，避免入口执行顺序问题。
+设 A3_已初始化 = 假;
+设 A3_无头 = 假;
+设 A3_严格 = 假;
+设 A3_调试 = 假;
+设 A3_开发模式 = 假;
+设 A3_当前窗口 = 0;
+设 A3_窗口栈 = 空;
+设 A3_窗口表 = 空;        // [id, path, layer, kind, 控件表, 背景色, 背景透明, 可见]
+设 A3_上下文 = 空;        // [["窗", id], ["控件", ctrl], ["模板", ctrl], ...]
+设 A3_控件栈 = 空;
+设 A3_模板表 = 空;        // [类型, 名称, 属性表]
+设 A3_动画表 = 空;
+设 A3_完成回调表 = 空;   // [[句柄ID, 回调函数], ...]
+设 A3_已取消句柄 = 空;     // 已取消的异步句柄 ID；晚注册不再回调
+设 A3_模板参数中 = 假;
+设 A3_快捷键表 = 空;       // [[编号, 键串, 回调, 窗口], ...]
+设 A3_快捷键序号 = 0;
+设 A3_绘制字体 = "";        // 当前控件字体族；A3_绘文本 未显式给字体时使用
+设 A3_收集目标 = 假;
+
+// pending 层配置
+设 A3_层号 = 0;
+设 A3_层已配 = 假;
+设 A3_独立 = 假;
+设 A3_画布宽 = 0;
+设 A3_画布高 = 0;
+设 A3_缩放值 = 0;
+设 A3_后端值 = 0;
+设 A3_后端指定 = 假;
+设 A3_置顶值 = 1;
+设 A3_边框值 = 1;
+设 A3_可拖动 = 假;
+设 A3_源文件 = "";
+设 A3_行号 = 0;
+// 窗.启/缓启 链入状态
+设 A3_当前层文件 = "";
+设 A3_缓启中 = 假;
+设 A3_层文件最后窗口 = 0;
+
+// 小工具
+声明 A3_数字值(ch){
+如果(ch == "0"){ 返回值 0; };
+如果(ch == "1"){ 返回值 1; };
+如果(ch == "2"){ 返回值 2; };
+如果(ch == "3"){ 返回值 3; };
+如果(ch == "4"){ 返回值 4; };
+如果(ch == "5"){ 返回值 5; };
+如果(ch == "6"){ 返回值 6; };
+如果(ch == "7"){ 返回值 7; };
+如果(ch == "8"){ 返回值 8; };
+如果(ch == "9"){ 返回值 9; };
+返回值 -1;
+};
+
+声明 A3_转整数(s){
+设 v = 0;
+设 i = 0;
+设 neg = 假;
+设 n = s.长度();
+如果(n > 0 && s.子字符串(0, 1) == "-"){ neg = 真; i = 1; };
+假如(i < n){
+设 d = A3_数字值(s.子字符串(i, i + 1));
+如果(d < 0){ 跳出; };
+v = v * 10 + d;
+i = i + 1;
+};
+如果(neg == 真){ 返回值 -v; };
+返回值 v;
+};
+
+声明 A3_码文本(码){
+设 s = "" + 码;
+假如(s.长度() < 4){ s = "0" + s; };
+设 前 = s.子字符串(0, 2);
+设 后 = s.子字符串(2, s.长度());
+返回值 前 + 后;
+};
+
+声明 A3_致命(码, 消息){
+错误打印("[AUI3-" + A3_码文本(码) + "] " + 消息);
+__a3_fatal(码, 消息);
+返回值 0;
+};
+
+声明 A3_警告(码, 消息){
+如果(A3_严格 == 真){
+A3_致命(码, 消息);
+返回值 0;
+};
+错误打印("[AUI3-" + A3_码文本(码) + "] " + 消息);
+__a3_warn(码, 消息);
+返回值 0;
+};
+
+声明 A3_确保表(){
+如果(A3_窗口栈 == 空){ A3_窗口栈 = []; };
+如果(A3_窗口表 == 空){ A3_窗口表 = []; };
+如果(A3_上下文 == 空){ A3_上下文 = []; };
+如果(A3_控件栈 == 空){ A3_控件栈 = []; };
+如果(A3_模板表 == 空){ A3_模板表 = []; };
+如果(A3_动画表 == 空){ A3_动画表 = []; };
+如果(A3_完成回调表 == 空){ A3_完成回调表 = []; };
+如果(A3_已取消句柄 == 空){ A3_已取消句柄 = []; };
+如果(A3_快捷键表 == 空){ A3_快捷键表 = []; };
+返回值 0;
+};
+
+声明 A3_确保初始化(){
+A3_确保表();
+如果(A3_已初始化 == 假){
+__a3_init(A3_无头);
+A3_已初始化 = 真;
+A3_确保排版();
+如果(A3_严格 == 真){ __a3_set_strict(1); };
+如果(A3_调试 == 真){ __a3_set_debug(1); };
+};
+返回值 0;
+};
+
+声明 A3_当前窗口ID(){
+A3_确保表();
+如果(A3_当前窗口 > 0){ 返回值 A3_当前窗口; };
+设 n = A3_窗口栈.个数();
+如果(n > 0){ 返回值 A3_窗口栈[n - 1]; };
+返回值 0;
+};
+
+声明 A3_解包尺寸(v, 缺省长, 缺省宽){
+如果(v == 空){ 返回值 [缺省长, 缺省宽]; };
+设 个数 = v.个数();
+如果(个数 >= 2){ 返回值 [v[0], v[1]]; };
+返回值 [缺省长, 缺省宽];
+};
+
+声明 图形_分辨率预设(名){
+设 名文本 = "" + 名;
+如果(名文本 == "640"){ 返回值 [640, 360]; };
+如果(名文本 == "720"){ 返回值 [1280, 720]; };
+如果(名文本 == "1080"){ 返回值 [1920, 1080]; };
+如果(名文本 == "1440"){ 返回值 [2560, 1440]; };
+设 下划线 = -1;
+设 i = 0;
+假如(i < 名文本.长度()){
+如果(名文本.子字符串(i, i + 1) == "_"){ 下划线 = i; 跳出; };
+i = i + 1;
+};
+如果(下划线 >= 0){
+设 a = A3_转整数(名文本.子字符串(0, 下划线));
+设 b = A3_转整数(名文本.子字符串(下划线 + 1, 名文本.长度()));
+如果(a > 0 && b > 0){ 返回值 [a, b]; };
+};
+设 n = A3_转整数(名文本);
+如果(n > 0){ 返回值 [n, n * 9 / 16]; };
+返回值 [1920, 1080];
+};
+
+// 后端描述符
+声明 图形_GL(){ 返回值 "GL"; };
+声明 图形_GDI(){ 返回值 "GDI"; };
+声明 图形_CPU(){ 返回值 "CPU"; };
+声明 图形_VK(){ 返回值 "VK"; };
+声明 图形_D3D(){ 返回值 "D3D"; };
+声明 图形_D2D(){ 返回值 "D2D"; };
+
+声明 A3_后端号(描述){
+设 d = "" + 描述;
+如果(d == "GL"){ 返回值 1; };
+如果(d == "GDI"){ 返回值 2; };
+如果(d == "CPU"){ 返回值 3; };
+如果(d == "VK"){ 返回值 4; };
+如果(d == "D3D"){ 返回值 5; };
+如果(d == "D2D"){ 返回值 6; };
+返回值 0;
+};
+
+// 无头/严格/调试/限额
+声明 图形_无头(开){
+A3_无头 = 开;
+返回值 1;
+};
+
+声明 图形_严格(开){
+A3_严格 = 开;
+如果(A3_已初始化 == 真){ __a3_set_strict(开); };
+返回值 1;
+};
+
+声明 图形_调试(开){
+A3_调试 = 开;
+如果(A3_已初始化 == 真){ __a3_set_debug(开); };
+返回值 1;
+};
+
+声明 图形_限制(层, 窗口, 控件, 纹理, 内存MB){
+A3_确保初始化();
+返回值 __a3_limits(层, 窗口, 控件, 纹理, 内存MB);
+};
+
+声明 图形_后端信息(){
+A3_确保初始化();
+返回值 __a3_backend_info();
+};
+
+声明 图形_后端能力(后端){
+A3_确保初始化();
+设 能力 = __a3_backend_cap(A3_后端号(后端));
+如果(能力 == 1){ 返回值 真; };
+返回值 假;
+};
+
+// 字体：给 族 时从文件加载并注册；只给名字时查询是否已注册（含嵌入资源）。
+声明 图形_字体(描述, 族 = ""){
+A3_确保初始化();
+如果(族 != ""){
+如果(__a3_font_load(描述, 族) == 1){ 返回值 族; };
+A3_警告(703, "字体加载失败: " + ("" + 描述));
+返回值 "";
+};
+如果(__a3_font_has(描述) == 1){ 返回值 描述; };
+A3_警告(703, "字体未注册: " + ("" + 描述));
+返回值 "";
+};
+
+声明 图形_源文件(路径){
+A3_源文件 = 路径;
+返回值 0;
+};
+
+声明 __A3_源文件(路径){
+A3_源文件 = 路径;
+返回值 0;
+};
+
+声明 __A3_设行(行: i64){
+A3_行号 = 行;
+返回值 0;
+};
+
+// 附加参数单独保存在 A3_事件额外 中。
+设 A3_事件额外 = [];

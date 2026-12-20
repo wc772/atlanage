@@ -1,5 +1,25 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ATCLI 构建命令
 
+用法:
+  atcli build [目标...]     增量构建（默认目标: AT-V2.exe）
+  atcli check               完整验收 = 构建 + 运行时校验 + 收敛校验 + 两套测试
+  atcli test [tests|errtests|all]
+  atcli graph               打印依赖图（文字树 / --dot 输出 graphviz）
+  atcli status              显示每个节点的缓存状态与产物尺寸
+  atcli explain <目标>      显示重建原因
+  atcli clean [--all]       清理缓存（--all 连产物一起）
+  atcli discover [入口]     显示依赖自动发现结果（扫 `引用.文件`/`引用.模块导入`）
+  atcli verify-repro [目标] 可重现性校验：干净沙箱跑两次，产物应逐字节一致
+  atcli list                列出全部目标
+
+全局开关:
+  -j/--jobs N    并行度（默认 1；无依赖关系的节点可并行）
+  -f/--force     忽略缓存，强制重建
+  -v/--verbose   打印每条底层命令
+  -n/--dry-run   只显示会执行什么，不真的执行
+"""
 import os
 import sys
 import time
@@ -10,15 +30,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import atcli_project as proj
 from atcli_engine import CACHE_DIR, ROOT, STATE_FILE, BuildError, Ctx, Graph
 
+
+# 渲染
 def _human(n):
     for unit in ("B", "KB", "MB"):
         if n < 1024 or unit == "MB":
             return ("%.0f %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
         n /= 1024.0
 
+
 def _size(rel):
     p = os.path.join(ROOT, rel)
     return os.path.getsize(p) if os.path.exists(p) else None
+
 
 def cmd_graph(g, args):
     if "--dot" in args:
@@ -37,6 +61,7 @@ def cmd_graph(g, args):
           % (len(g.nodes), proj.DEFAULT_TARGET))
     return 0
 
+
 def cmd_list(g, args):
     print("%-14s %-10s %-12s %s" % ("目标", "类型", "产物", "说明"))
     print("-" * 78)
@@ -45,6 +70,7 @@ def cmd_list(g, args):
         out = n.outputs[0] if n.outputs else "-"
         print("%-14s %-10s %-12s %s" % (name, kind, out, n.desc or ""))
     return 0
+
 
 def cmd_status(g, ctx, args):
     print("ATCLI 状态   缓存: %s" % os.path.join(ROOT, STATE_FILE))
@@ -75,6 +101,7 @@ def cmd_status(g, ctx, args):
     print("-" * 84)
     print("最新 %d / 待重建 %d / 缺产物 %d" % (fresh, stale, absent))
     return 0
+
 
 def cmd_explain(g, ctx, args):
     if not args:
@@ -107,7 +134,7 @@ def cmd_explain(g, ctx, args):
         print("结论      : 指纹已变化 → 会重建")
         print("            上次记录 %s" % str(rec.get("fp"))[:16])
         print("            本次计算 %s" % str(ctx.known[t])[:16])
-
+        # 指出是谁变了
         for f in n.inputs:
             if os.path.exists(os.path.join(ROOT, f)):
                 print("            输入 %s 当前指纹 %s" % (f, ctx.known and ""))
@@ -121,6 +148,7 @@ def cmd_explain(g, ctx, args):
             return 0
     print("结论      : 缓存命中 → 跳过（用 -f 强制重建）")
     return 0
+
 
 def cmd_clean(g, ctx, args):
     all_ = "--all" in args
@@ -143,6 +171,8 @@ def cmd_clean(g, ctx, args):
         print("（产物保留；加 --all 连产物一起删）")
     return 0
 
+
+# 构建
 def do_build(g, ctx, targets, label, opts):
     t0 = time.time()
     print("ATCLI %s   目标: %s   并行度: %d%s"
@@ -180,8 +210,9 @@ def do_build(g, ctx, targets, label, opts):
           % (len(rep["executed"]), len(rep["skipped"]), len(rep["verified"]), dt))
     return 0
 
-def cmd_verify_repro(g, ctx, args):
 
+def cmd_verify_repro(g, ctx, args):
+    """可重现性校验: 同一命令在干净沙箱跑两次，产物应逐字节一致"""
     from atcli_sandbox import repro_check
 
     targets = args or ["cc.asm", "rt.asm"]
@@ -210,8 +241,9 @@ def cmd_verify_repro(g, ctx, args):
     print(">>> 可重现性校验通过 <<<")
     return 0
 
-def cmd_discover(g, ctx, args):
 
+def cmd_discover(g, ctx, args):
+    """显示自动发现的依赖（对照图里声明的输入）"""
     import atcli_discover
 
     entry = args[0] if args else proj.CC_ENTRY
@@ -237,6 +269,7 @@ def cmd_discover(g, ctx, args):
         for c in r["cycles"]:
             print("   " + " -> ".join(c))
     return 0
+
 
 def main(argv):
     args = argv[1:]
@@ -303,6 +336,7 @@ def main(argv):
     print("未知子命令: %s\n" % cmd)
     print(__doc__)
     return 2
+
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

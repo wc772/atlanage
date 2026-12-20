@@ -1,0 +1,601 @@
+// IR 优化：值表示内联、常量折叠和死代码消除。
+引用.文件(./atl_ir.at);
+
+声明 是双目op(op){
+    如果(op == "add" || op == "sub" || op == "mul" || op == "cmp"){ 返回值 1; };
+    如果(op == "div" || op == "and" || op == "or" || op == "xor"){ 返回值 1; };
+    返回值 0;
+};
+
+// 无副作用、结果无人使用时可安全删除的指令
+声明 纯指令(op){
+    如果(op == "const"){ 返回值 1; };
+    如果(op == "mov"){ 返回值 1; };
+    如果(op == "load"){ 返回值 1; };
+    如果(op == "lea"){ 返回值 1; };
+    // 即使没人读取结果，整数溢出也能被调用方捕获。
+    如果(op == "cmp"){ 返回值 1; };
+    如果(op == "shl"){ 返回值 1; };
+    如果(op == "shr"){ 返回值 1; };
+    返回值 0;
+};
+
+// 结果无人使用时可安全删除的调用。
+// 只列 纯装箱 —— 它唯一的作用就是产出一个盒；盒没人用就没有任何可观测效果。
+声明 纯调用(sym){
+    如果(sym == "atl_int"){ 返回值 1; };
+    返回值 0;
+};
+
+// 双目折叠；返回 [是否可折叠, 结果]
+声明 折叠双目(op, a, b){
+    // 不让编译器代替目标程序触发溢出。大操作数留给运行时的检查指令。
+    如果(op!="cmp" && (a < -2147483648 || a > 2147483647 || b < -2147483648 || b > 2147483647)){
+        返回值 [0, 0];
+    };
+    如果(op == "add"){ 返回值 [1, a + b]; };
+    如果(op == "sub"){ 返回值 [1, a - b]; };
+    如果(op == "mul"){ 返回值 [1, a * b]; };
+    如果(op == "cmp"){
+        如果(a > b){ 返回值 [1, 1]; };
+        如果(a < b){ 返回值 [1, -1]; };
+        返回值 [1, 0];
+    };
+    返回值 [0, 0];
+};
+
+// 统计每个虚拟寄存器作为使用出现的次数（写操作不算）
+声明 统计使用(f){
+    设 用 = [];
+    设 vi = 0;
+    假如(vi < f.nvregs){
+        用.添加(0);
+        vi = vi + 1;
+    };
+    设 bi = 0;
+    假如(bi < f.blocks.长度()){
+        设 ii = 0;
+        假如(ii < f.blocks[bi].长度()){
+            设 ud = f.指令读写(f.blocks[bi][ii]);
+            设 u = ud[0];
+            设 k = 0;
+            假如(k < u.长度()){
+                设 v = u[k];
+                如果(v >= 0 && v < f.nvregs){
+                    用[v] = 用[v] + 1;
+                };
+                k = k + 1;
+            };
+            ii = ii + 1;
+        };
+        bi = bi + 1;
+    };
+    返回值 用;
+};
+
+// 对 dst 求全部使用者，且每一条都为 load d2, dst, 8（值表示内联的目标形态）。
+声明 收集拆箱(f, 用, bi, dst){
+    设 loads = [];
+    设 ii = 0;
+    假如(ii < f.blocks[bi].长度()){
+        设 ins = f.blocks[bi][ii];
+        设 用到 = 0;
+        如果(ins.src == dst){ 用到 = 1; };
+        如果(ins.src2 == dst){ 用到 = 1; };
+        如果(ins.op == "store" && ins.dst == dst){ 用到 = 1; };
+        如果(ins.op == "safepoint" && 列表含(ins.roots, dst) == 1){ 用到 = 1; };
+        如果(用到 == 1){
+            如果(ins.op == "load" && ins.src == dst && ins.imm == 8 && ins.dst != IR_NONE){
+                loads.添加(ins);
+            } 否则 {
+                返回值 [0, loads];
+            };
+        };
+        ii = ii + 1;
+    };
+    如果(用[dst] != loads.长度()){
+        返回值 [0, loads];
+    };
+    返回值 [1, loads];
+};
+
+// CSE（公共子表达式消除，块内保守版）
+// 只做纯寄存器指令：const / lea / add / sub / mul / and / or / xor / cmp / shl / shr。
+// 有效性：块内直线执行；任何对 vreg 的重定义都让以它为结果或为源的表项/替换失效。
+声明 可CSE(op){
+    如果(op == "const"){ 返回值 1; };
+    如果(op == "lea"){ 返回值 1; };
+    如果(op == "add" || op == "sub" || op == "mul"){ 返回值 1; };
+    如果(op == "and" || op == "or" || op == "xor" || op == "cmp"){ 返回值 1; };
+    如果(op == "shl" || op == "shr"){ 返回值 1; };
+    返回值 0;
+};
+
+// 表达式的等价键（字符串化；lea 带符号名，const/移位带立即数）
+声明 表达式键(ins){
+    设 k = ins.op + "|" + ins.src + "|" + ins.src2 + "|" + ins.imm;
+    如果(ins.op == "lea"){
+        k = k + "|" + ins.sym;
+    };
+    返回值 k;
+};
+
+声明 参数槽集合(f){
+    设 out = [];
+    设 bi = 0;
+    假如(bi < f.blocks.长度()){
+        设 ii = 0;
+        假如(ii < f.blocks[bi].长度()){
+            设 ins = f.blocks[bi][ii];
+            如果(ins.op == "call" && ins.src != IR_NONE){
+                设 k = 0;
+                假如(k < ins.imm){
+                    设 v = ins.src + k;
+                    如果(列表含(out, v) == 0){ out.添加(v); };
+                    k = k + 1;
+                };
+            };
+            ii = ii + 1;
+        };
+        bi = bi + 1;
+    };
+    返回值 out;
+};
+
+声明 cse解析(替源, 替宿, v){
+    设 cur = v;
+    设 guard = 0;
+    假如(guard < 64){
+        设 hit = -1;
+        设 i = 0;
+        假如(i < 替源.长度()){
+            如果(替源[i] == cur){ hit = i; };
+            i = i + 1;
+        };
+        如果(hit < 0){ 返回值 cur; };
+        cur = 替宿[hit];
+        guard = guard + 1;
+    };
+    返回值 cur;
+};
+
+// 优化一轮；返回 [删除数, 折叠数, 内联数]
+声明 优化一轮(f){
+    设 用 = 统计使用(f);
+    设 删除数 = 0;
+    设 折叠数 = 0;
+    设 内联数 = 0;
+
+    设 bi = 0;
+    假如(bi < f.blocks.长度()){
+        设 新块 = [];
+        设 常 = [];
+        设 vi = 0;
+        假如(vi < f.nvregs){
+            常.添加(IR_NONE);
+            vi = vi + 1;
+        };
+        设 ii = 0;
+        假如(ii < f.blocks[bi].长度()){
+            设 ins = f.blocks[bi][ii];
+            设 op = ins.op;
+            设 保留 = 1;
+            设 已改写 = 0;
+
+            如果(op == "call" && 纯调用(ins.sym) == 1 && ins.dst != IR_NONE){
+                设 命中 = 收集拆箱(f, 用, bi, ins.dst);
+                如果(命中[0] == 1 && 命中[1].长度() > 0){
+                    设 ls = 命中[1];
+                    设 li = 0;
+                    假如(li < ls.长度()){
+                        设 载体 = ls[li];
+                        载体.op = "mov";
+                        载体.src = ins.src;
+                        载体.imm = 0;
+                        载体.sym = "";
+                        li = li + 1;
+                    };
+                    保留 = 0;
+                    内联数 = 内联数 + 1;
+                };
+            };
+
+            如果(保留 == 1 && 已改写 == 0 && op == "const"){
+                常[ins.dst] = ins.imm;
+                已改写 = 1;
+            };
+            如果(保留 == 1 && 已改写 == 0 && 是双目op(op) == 1){
+                设 a = ins.src;
+                设 b = ins.src2;
+                如果(a != IR_NONE && b != IR_NONE){
+                    如果(常[a] != IR_NONE && 常[b] != IR_NONE){
+                        设 r = 折叠双目(op, 常[a], 常[b]);
+                        如果(r[0] == 1){
+                            ins.op = "const";
+                            ins.imm = r[1];
+                            ins.src = IR_NONE;
+                            ins.src2 = IR_NONE;
+                            常[ins.dst] = r[1];
+                            折叠数 = 折叠数 + 1;
+                            已改写 = 1;
+                        };
+                    };
+                };
+            };
+
+            如果(保留 == 1 && ins.dst != IR_NONE && 用[ins.dst] == 0){
+                如果(纯指令(ins.op) == 1){
+                    保留 = 0;
+                    删除数 = 删除数 + 1;
+                } 否则 {
+                    如果(op == "call" && 纯调用(ins.sym) == 1){
+                        保留 = 0;
+                        删除数 = 删除数 + 1;
+                    };
+                };
+            };
+
+            // 任何非 const 的定义都使该 vreg 不再持有已知常量
+            如果(保留 == 1 && 已改写 == 0 && ins.op != "const" && ins.dst != IR_NONE){
+                常[ins.dst] = IR_NONE;
+            };
+
+            如果(保留 == 1){
+                新块.添加(ins);
+            };
+            ii = ii + 1;
+        };
+        f.blocks[bi] = 新块;
+        bi = bi + 1;
+    };
+    返回值 [删除数, 折叠数, 内联数];
+};
+
+// CSE：块内公共子表达式消除。返回删除数。
+声明 单定义(f){
+    设 计数 = [];
+    设 i = 0;
+    假如(i < f.nvregs){
+        计数.添加(0);
+        i = i + 1;
+    };
+    设 bi = 0;
+    假如(bi < f.blocks.长度()){
+        设 ii = 0;
+        假如(ii < f.blocks[bi].长度()){
+            设 ud = f.指令读写(f.blocks[bi][ii]);
+            设 ds = ud[1];
+            设 k = 0;
+            假如(k < ds.长度()){
+                设 d = ds[k];
+                如果(d >= 0 && d < f.nvregs){
+                    计数[d] = 计数[d] + 1;
+                };
+                k = k + 1;
+            };
+            ii = ii + 1;
+        };
+        bi = bi + 1;
+    };
+    i = 0;
+    假如(i < f.nvregs){
+        如果(计数[i] > 1){ 返回值 0; };
+        i = i + 1;
+    };
+    返回值 1;
+};
+
+声明 CSE一轮(f){
+设 has_phi2 = 0;
+设 cb0 = 0;
+假如(cb0 < f.blocks.长度()){
+    设 ci0 = 0;
+    假如(ci0 < f.blocks[cb0].长度()){
+        如果(f.blocks[cb0][ci0].op == "phi"){ has_phi2 = 1; };
+        ci0 = ci0 + 1;
+    };
+    cb0 = cb0 + 1;
+};
+如果(has_phi2 == 1){ 返回值 0; };
+    // 非 SSA 保护：只要有 vreg 被定义多于一次，就整体跳过 CSE（替换链会被重定义打断）。
+    如果(单定义(f) == 0){ 返回值 0; };
+    设 参数槽 = 参数槽集合(f);
+    设 删除 = 0;
+    设 bi = 0;
+    假如(bi < f.blocks.长度()){
+        设 表键 = [];
+        设 表a = [];
+        设 表b = [];
+        设 表v = [];
+        设 替源 = [];
+        设 替宿 = [];
+        设 新块 = [];
+        设 ii = 0;
+        假如(ii < f.blocks[bi].长度()){
+            设 ins = f.blocks[bi][ii];
+            如果(ins.op != "call"){
+                如果(ins.src != IR_NONE){
+                    ins.src = cse解析(替源, 替宿, ins.src);
+                };
+                如果(ins.src2 != IR_NONE){
+                    ins.src2 = cse解析(替源, 替宿, ins.src2);
+                };
+                如果(ins.op == "store" && ins.dst != IR_NONE){
+                    ins.dst = cse解析(替源, 替宿, ins.dst);
+                };
+            };
+            如果(ins.op == "safepoint"){
+                设 rj = 0;
+                假如(rj < ins.roots.长度()){
+                    ins.roots[rj] = cse解析(替源, 替宿, ins.roots[rj]);
+                    rj = rj + 1;
+                };
+            };
+            如果(ins.dst != IR_NONE){
+                设 d0 = ins.dst;
+                设 新键 = [];
+                设 新a = [];
+                设 新b = [];
+                设 新v = [];
+                设 j = 0;
+                假如(j < 表键.长度()){
+                    如果(表v[j] != d0 && 表a[j] != d0 && 表b[j] != d0){
+                        新键.添加(表键[j]);
+                        新a.添加(表a[j]);
+                        新b.添加(表b[j]);
+                        新v.添加(表v[j]);
+                    };
+                    j = j + 1;
+                };
+                表键 = 新键;
+                表a = 新a;
+                表b = 新b;
+                表v = 新v;
+                设 新源 = [];
+                设 新宿 = [];
+                设 j2 = 0;
+                假如(j2 < 替源.长度()){
+                    如果(替源[j2] != d0 && 替宿[j2] != d0){
+                        新源.添加(替源[j2]);
+                        新宿.添加(替宿[j2]);
+                    };
+                    j2 = j2 + 1;
+                };
+                替源 = 新源;
+                替宿 = 新宿;
+            };
+            设 删 = 0;
+            如果(ins.dst != IR_NONE && 可CSE(ins.op) == 1){
+                如果(列表含(参数槽, ins.dst) == 0){
+                    设 k = 表达式键(ins);
+                    设 命中 = -1;
+                    设 j3 = 0;
+                    假如(j3 < 表键.长度()){
+                        如果(表键[j3] == k){
+                            命中 = 表v[j3];
+                        };
+                        j3 = j3 + 1;
+                    };
+                    如果(命中 >= 0){
+                        替源.添加(ins.dst);
+                        替宿.添加(命中);
+                        删 = 1;
+                        删除 = 删除 + 1;
+                    } 否则 {
+                        表键.添加(k);
+                        表a.添加(ins.src);
+                        表b.添加(ins.src2);
+                        表v.添加(ins.dst);
+                    };
+                };
+            };
+            如果(删 == 0){
+                新块.添加(ins);
+            };
+            ii = ii + 1;
+        };
+        f.blocks[bi] = 新块;
+        bi = bi + 1;
+    };
+    返回值 删除;
+};
+
+// 迭代到不动点；返回 [轮数, 删除数, 折叠数, 内联数, CSE数]
+设 g_ir_licm = 0;
+
+// 循环不变量提升（LICM）：
+//   只提升无异常的纯寄存器指令（const/mov/lea/cmp/shl/shr），
+声明 licm纯(op){
+    如果(op == "const"){ 返回值 1; };
+    如果(op == "mov"){ 返回值 1; };
+    如果(op == "lea"){ 返回值 1; };
+    如果(op == "cmp"){ 返回值 1; };
+    如果(op == "shl"){ 返回值 1; };
+    如果(op == "shr"){ 返回值 1; };
+    返回值 0;
+};
+
+声明 循环提升(f){
+// 代价：SSA 路径少做一项循环优化（仍正确）；等提升本身 phi 感知后再放开。
+设 has_phi = 0;
+设 hb0 = 0;
+假如(hb0 < f.blocks.长度()){
+    设 hi0 = 0;
+    假如(hi0 < f.blocks[hb0].长度()){
+        如果(f.blocks[hb0][hi0].op == "phi"){ has_phi = 1; };
+        hi0 = hi0 + 1;
+    };
+    hb0 = hb0 + 1;
+};
+如果(has_phi == 1){ 返回值 0; };
+    设 n = f.blocks.长度();
+    如果(n == 0){ 返回值 0; };
+    设 loops = f.自然循环();
+    如果(loops.长度() == 0){ 返回值 0; };
+    设 succ = f.后继表();
+    设 dom = f.支配表();
+    设 defblk = [];
+    设 defcnt = [];
+    设 di = 0;
+    假如(di < f.nvregs){ defblk.添加(-1); defcnt.添加(0); di = di + 1; };
+    设 bi = 0;
+    假如(bi < n){
+        设 ii = 0;
+        假如(ii < f.blocks[bi].长度()){
+            设 ins = f.blocks[bi][ii];
+            如果(ins.dst != IR_NONE && ins.dst >= 0 && ins.dst < f.nvregs){
+                defblk[ins.dst] = bi;
+                defcnt[ins.dst] = defcnt[ins.dst] + 1;
+            };
+            ii = ii + 1;
+        };
+        bi = bi + 1;
+    };
+    设 total = 0;
+    设 li = 0;
+    假如(li < loops.长度()){
+        设 header = loops[li][0];
+        设 body = loops[li][1];
+        // preheader：循环外、唯一后继 header
+        设 pre = -1;
+        设 pb = 0;
+        假如(pb < n){
+            如果(列表含(body, pb) == 0 && succ[pb].长度() == 1 && succ[pb][0] == header){
+                pre = pb;
+                跳出;
+            };
+            pb = pb + 1;
+        };
+        如果(pre < 0){ li = li + 1; 继续; };
+        // latch：循环内跳到 header 的块（取第一个）
+        设 latch = -1;
+        设 lb = 0;
+        假如(lb < body.长度()){
+            设 b = body[lb];
+            如果(列表含(succ[b], header) == 1){ latch = b; 跳出; };
+            lb = lb + 1;
+        };
+        如果(latch < 0){ li = li + 1; 继续; };
+        // 不变量：参数/循环外且支配 preheader 的定义
+        设 inv = [];
+        设 vi = 0;
+        假如(vi < f.nvregs){
+            设 ok = 0;
+            如果(defblk[vi] < 0){ ok = 1; }
+            又如果(defcnt[vi] == 1 && 列表含(body, defblk[vi]) == 0 &&
+                    列表含(dom[pre], defblk[vi]) == 1){ ok = 1; };
+            inv.添加(ok);
+            vi = vi + 1;
+        };
+        设 hoist = [];
+        设 changed = 1;
+        假如(changed == 1){
+            changed = 0;
+            设 hb = 0;
+            假如(hb < n){
+                如果(列表含(body, hb) == 1 && 列表含(dom[latch], hb) == 1){
+                    设 hi = 0;
+                    假如(hi < f.blocks[hb].长度()){
+                        设 ins = f.blocks[hb][hi];
+                        如果(licm纯(ins.op) == 1 && ins.dst != IR_NONE &&
+                           ins.dst >= 0 && ins.dst < f.nvregs &&
+                           defcnt[ins.dst] == 1 && inv[ins.dst] == 0){
+                            设 ok = 1;
+                            如果(ins.src != IR_NONE &&
+                              (ins.src < 0 || ins.src >= f.nvregs || inv[ins.src] == 0)){ ok = 0; };
+                            如果(ins.src2 != IR_NONE &&
+                              (ins.src2 < 0 || ins.src2 >= f.nvregs || inv[ins.src2] == 0)){ ok = 0; };
+                            如果(ok == 1){
+                                hoist.添加([hb, ins]);
+                                inv[ins.dst] = 1;
+                                changed = 1;
+                            };
+                        };
+                        hi = hi + 1;
+                    };
+                };
+                hb = hb + 1;
+            };
+        };
+        如果(hoist.长度() > 0){
+            // 插到 preheader 的终结指令之前
+            设 prelist = f.blocks[pre];
+            设 newpre = [];
+            设 pj = 0;
+            设 last = prelist.长度() - 1;
+            如果(last < 0){ last = 0; };
+            假如(pj < last){ newpre.添加(prelist[pj]); pj = pj + 1; };
+            设 hh = 0;
+            假如(hh < hoist.长度()){ newpre.添加(hoist[hh][1]); hh = hh + 1; };
+            如果(prelist.长度() > 0){ newpre.添加(prelist[prelist.长度() - 1]); };
+            f.blocks[pre] = newpre;
+            // 从原块删除
+            设 rb = 0;
+            假如(rb < n){
+                设 newb = [];
+                设 ri = 0;
+                假如(ri < f.blocks[rb].长度()){
+                    设 ins = f.blocks[rb][ri];
+                    设 keep = 1;
+                    设 hx = 0;
+                    假如(hx < hoist.长度()){
+                        如果(hoist[hx][0] == rb && hoist[hx][1] == ins){ keep = 0; };
+                        hx = hx + 1;
+                    };
+                    如果(keep == 1){ newb.添加(ins); };
+                    ri = ri + 1;
+                };
+                f.blocks[rb] = newb;
+                rb = rb + 1;
+            };
+            total = total + hoist.长度();
+        };
+        li = li + 1;
+    };
+    g_ir_licm = g_ir_licm + total;
+    返回值 total;
+};
+
+声明 IR优化函数(f){
+    设 总删 = 0;
+    设 总折 = 0;
+    设 总内 = 0;
+    设 总cse = 0;
+    设 轮 = 0;
+    设 变了 = 1;
+    假如(变了 == 1 && 轮 < 8){
+        设 r = 优化一轮(f);
+        设 c = CSE一轮(f);
+        轮 = 轮 + 1;
+        总删 = 总删 + r[0];
+        总折 = 总折 + r[1];
+        总内 = 总内 + r[2];
+        总cse = 总cse + c;
+        变了 = 0;
+        如果(r[0] + r[1] + r[2] + c > 0){
+            变了 = 1;
+        };
+    };
+    循环提升(f);
+    返回值 [轮, 总删, 总折, 总内, 总cse];
+};
+
+// 对整个模块优化；返回 [轮数, 删除数, 折叠数, 内联数, CSE数]
+声明 IR优化模块(m){
+    设 总删 = 0;
+    设 总折 = 0;
+    设 总内 = 0;
+    设 总cse = 0;
+    设 总轮 = 0;
+    设 i = 0;
+    假如(i < m.funcs.长度()){
+        设 r = IR优化函数(m.funcs[i]);
+        总轮 = 总轮 + r[0];
+        总删 = 总删 + r[1];
+        总折 = 总折 + r[2];
+        总内 = 总内 + r[3];
+        总cse = 总cse + r[4];
+        i = i + 1;
+    };
+    返回值 [总轮, 总删, 总折, 总内, 总cse];
+};

@@ -1,0 +1,12 @@
+{
+  "name": "AUI3 v1.1 Build Test",
+  "version": "1.1.0.0",
+  "entry": "窗口启动.at",
+  "output": "_out/AUI3Build.exe",
+  "subsystem": "cui",
+  "icon": "../../资源/AUI3/icon.ico",
+  "fonts": [
+    { "file": "../../../third_party/fonts/NotoSansSC-Regular.otf", "family": "Noto Sans SC" }
+  ],
+  "resources": []
+}

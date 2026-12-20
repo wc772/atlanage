@@ -20,10 +20,10 @@
         // x64: mov rax, rcx; add rax, rdx; ret
         设 ofs = 0;
         code[ofs]=0x48; ofs=ofs+1;   // REX.W
-        code[ofs]=0x89; ofs=ofs+1;   // MOV r/m64, r64
+        code[ofs]=0x89; ofs=ofs+1;
         code[ofs]=0xC8; ofs=ofs+1;   // MOV RAX, RCX
         code[ofs]=0x48; ofs=ofs+1;   // REX.W
-        code[ofs]=0x01; ofs=ofs+1;   // ADD r/m64, r64
+        code[ofs]=0x01; ofs=ofs+1;
         code[ofs]=0xD0; ofs=ofs+1;   // ADD RAX, RDX
         code[ofs]=0xC3; ofs=ofs+1;   // RET
 
@@ -72,7 +72,7 @@
 
         打印("内存池分配成功: " + 池大小 + " 字节");
 
-        // 使用内存池...（这里仅演示）
+        // 使用内存池...
 
         内存.释放(池);
         打印("内存池已释放");
@@ -84,7 +84,6 @@
         打印("=== Windows API 调用 ===");
 
         // 获取 GetTickCount (kernel32)
-        // 注意: 此处仅为演示结构
 
         设 kernel32 = "kernel32.dll";
         打印("系统调用演示完成");

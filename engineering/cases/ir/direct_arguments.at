@@ -1,0 +1,12 @@
+// 直接调用既作语句，也作表达式；三个槽中只有第二个值可能需要整数装箱。
+声明 text_sink(甲, 乙, 丙){
+    打印("args=" + 甲 + ":" + 乙 + ":" + 丙);
+    返回值 42;
+};
+
+声明 irf_direct_arguments(){
+    text_sink("literal", 7, "end");
+    返回值 text_sink("left" + "right", 8, "尾");
+};
+
+打印("ret=" + irf_direct_arguments());

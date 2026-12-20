@@ -1,0 +1,5 @@
+*.at -text
+*.obj binary
+*.exe binary
+*.dll binary
+发布包/** -text

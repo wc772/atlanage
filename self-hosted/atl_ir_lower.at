@@ -1,0 +1,2117 @@
+// 将完成语义分析的函数转换为 IR。ir下降可 与 ir下降函数 共用判定规则，g_irl_reason 记录拒绝原因。
+
+设 IRL_深度上限 = 32;
+
+设 g_irl_reason = "";
+设 g_irl_cur_sf = 空;
+设 g_irl_cur_fname = "";
+设 g_irl_names = [];
+// 名字 → vreg 的映射（下降期间有效）
+设 g_irl_vregs = [];
+设 g_irl_cur = 0;              // 当前基本块
+设 g_irl_term = 0;             // 当前基本块是否以返回指令结束
+设 g_irl_dead = 0;
+设 g_irl_int_globals = [];     // 整数全局白名单
+
+// 按声明初值推断全局变量类型，未知类型返回 -1。
+设 irl全局类型表 = [];
+
+声明 irl全局类型(name){
+    设 i = 0;
+    假如(i < irl全局类型表.长度()){
+        如果(irl全局类型表[i][0] == name){ 返回值 irl全局类型表[i][1]; };
+        i = i + 1;
+    };
+    返回值 -1;
+};
+
+声明 irl建全局类型表(){
+    irl全局类型表 = [];
+    设 di = 0;
+    假如(di < g_sem_global_decls.长度()){
+        创建 ASTNode:d;
+        d = g_sem_global_decls.获取(di);
+        如果(d != 空 && d.var_names != 空 && d.var_inits != 空){
+            设 j = 0;
+            假如(j < d.var_names.长度()){
+                如果(j < d.var_inits.长度()){
+                    创建 ASTNode:ini;
+                    ini = d.var_inits.获取(j);
+                    设 kk = 0;
+                    如果(ini != 空){
+                        如果(ini.type == AST_LITERAL){
+                            如果(ini.op == LIT_INT){ kk = 1; };
+                            如果(ini.op == LIT_STRING){ kk = 2; };
+                        } 否则 {
+                            如果(ini.type == AST_LIST_LIT){ kk = 3; };
+                            如果(ini.type == AST_LIST_DECL){ kk = 3; };
+                            如果(ini.type == AST_NEW){ kk = 3; };
+                            如果(ini.type == AST_CALL){ kk = 3; };
+                        };
+                    };
+                    设 nm2 = d.var_names.获取(j);
+                    如果(irl全局类型(nm2) < 0){
+                        设 row2 = [];
+                        row2.添加(nm2);
+                        row2.添加(kk);
+                        irl全局类型表.添加(row2);
+                    };
+                };
+                j = j + 1;
+            };
+        };
+        di = di + 1;
+    };
+    返回值 0;
+};
+
+声明 irl是整数全局(name){
+    设 i = 0;
+    假如(i < g_irl_int_globals.长度()){
+        如果(g_irl_int_globals[i] == name){ 返回值 1; };
+        i = i + 1;
+    };
+    返回值 0;
+};
+
+声明 irl建整数全局表(){
+    g_irl_int_globals = [];
+    设 di = 0;
+    假如(di < g_sem_global_decls.长度()){
+        创建 ASTNode:d;
+        d = g_sem_global_decls.获取(di);
+        如果(d != 空 && d.var_names != 空 && d.var_inits != 空){
+            设 j = 0;
+            假如(j < d.var_names.长度()){
+                如果(j < d.var_inits.长度()){
+                    创建 ASTNode:ini;
+                    ini = d.var_inits.获取(j);
+                    如果(ini != 空 && ini.type == AST_LITERAL && ini.op == LIT_INT){
+                        设 nm = d.var_names.获取(j);
+                        如果(irl是整数全局(nm) == 0){
+                            g_irl_int_globals.添加(nm);
+                        };
+                    };
+                };
+                j = j + 1;
+            };
+        };
+        di = di + 1;
+    };
+    返回值 0;
+};
+
+// 判定
+
+// 局部裸整数返回 0，需拆箱的参数返回 1，其他类型返回 -1。
+声明 ir下降变量形态(sf, name){
+    如果(sf == 空){ 返回值 -1; };
+    创建 SemLocal:l;
+    l = sem_find_local(sf, name);
+    如果(l == 空){ 返回值 -1; };
+    如果(l.type_kind == 1){ 返回值 0; };
+    // 裸值参数直接从形参槽读取。
+    返回值 -1;
+};
+
+// 返回 1 时整个函数回退到文本汇编。
+声明 irl形参是对象值(sf, name){
+    如果(sf == 空){ 返回值 0; };
+    如果(name == 空){ 返回值 0; };
+    创建 SemFunc:sf1;
+    sf1 = sf;
+    设 n1 = sf1.nparams;
+    设 i1 = 0;
+    假如(i1 < n1){
+        创建 SemLocal:pl1;
+        pl1 = sf1.locals.获取(i1);
+        如果(pl1.name == name){
+            如果(pl1.type_kind == 1){ 返回值 0; };
+            返回值 1;
+        };
+        i1 = i1 + 1;
+    };
+    返回值 0;
+};
+
+声明 irl对象操作数可(sf, e){
+    创建 ASTNode:no;
+    no = e;
+    如果(no == 空){ 返回值 0; };
+    如果(irl表达式已是对象(sf, no) == 0){ 返回值 0; };
+    如果(no.type == AST_VAR){
+        如果(irl形参是对象值(sf, no.sval) == 1){ 返回值 1; };
+        返回值 0;
+    };
+    返回值 1;
+};
+
+声明 irl操作数可(sf, e, d){
+    如果(irl表达式已是对象(sf, e) == 1){ 返回值 irl对象操作数可(sf, e); };
+    返回值 ir下降表达式可(sf, e, d);
+};
+
+声明 ir下降表达式可(sf, e, d){
+    创建 ASTNode:n;
+    n = e;
+    如果(n == 空){ g_irl_reason = "空表达式"; 返回值 0; };
+    如果(d > IRL_深度上限){ g_irl_reason = "表达式嵌套过深"; 返回值 0; };
+
+    如果(n.type == AST_LITERAL){
+        // 使用 lea 获取当前函数的静态字符串地址。
+        如果(n.op == LIT_STRING){ 返回值 1; };
+        如果(n.op != LIT_INT){ g_irl_reason = "非整数字面量(op!=LIT_INT)"; 返回值 0; };
+        返回值 1;
+    };
+
+    如果(n.type == AST_VAR){
+        创建 SemNode:sn;
+        sn = n.sem;
+        如果(sn == 空){ g_irl_reason = "变量 " + n.sval + " 无语义绑定"; 返回值 0; };
+        // 判据用与局部同一套 type_kind：只有 ==1（裸整数）才放行。
+        如果(sn.kind == SN_GLOBAL){
+            如果(n.storage_type!=0){ g_irl_reason="静态变量由原生数值后端处理"; 返回值 0; };
+            如果(irl是整数全局(n.sval) == 0){
+                g_irl_reason = "全局变量 " + n.sval + " 不在整数全局白名单里"
+                             + "（只收顶层 `设 name = 整数字面量`）";
+                返回值 0;
+            };
+            返回值 1;
+        };
+        如果(sn.kind != SN_LOCAL){
+            g_irl_reason = "变量 " + n.sval + " 不是局部的绑定(kind=" + sn.kind + ")";
+            返回值 0;
+        };
+        如果(ir下降变量形态(sf, n.sval) < 0){
+            g_irl_reason = "变量 " + n.sval + " 不可下降为裸整数";
+            返回值 0;
+        };
+        返回值 1;
+    };
+
+    如果(n.type == AST_BINARY){
+        // 对象参与的双目运算走运行时（与下降器同一判据）。
+        设 走运行时0 = 0;
+        如果(irl表达式已是对象(sf, n.lhs) == 1){ 走运行时0 = 1; };
+        如果(irl表达式已是对象(sf, n.rhs) == 1){ 走运行时0 = 1; };
+        如果(走运行时0 == 1){
+            如果(irl双目运行时名(n.op) == 空){
+                g_irl_reason = "对象双目运算没有运行时函数(op=" + n.op + ")";
+                返回值 0;
+            };
+            // 只有非对象操作数才走"裸整数可下降"。与 ir下降条件 逐条同源。
+            如果(irl操作数可(sf, n.lhs, d + 1) == 0){ 返回值 0; };
+            返回值 irl操作数可(sf, n.rhs, d + 1);
+        };
+        设 ir = ir下降双目名(n.op);
+        如果(ir == 空){ g_irl_reason = "运算符 op=" + n.op + " 无对应 IR 指令"; 返回值 0; };
+        如果(n.op == TOK_SHL || n.op == TOK_SHR){
+            // shl/shr 在 IR 里是"寄存器 + 立即数"形状，移位量为字面量
+            创建 ASTNode:rr;
+            rr = n.rhs;
+            如果(rr == 空 || rr.type != AST_LITERAL || rr.op != LIT_INT){
+                g_irl_reason = "移位量必须是整数字面量";
+                返回值 0;
+            };
+        }否则{
+            如果(ir下降表达式可(sf, n.rhs, d + 1) == 0){ 返回值 0; };
+        };
+        返回值 ir下降表达式可(sf, n.lhs, d + 1);
+    };
+
+    // 无实参方法调用（只白名单）
+    如果(n.type == AST_METHODCALL){
+        创建 ASTNode:o2;
+        o2 = n.obj;
+        设 rk2 = ir下降接收者(-1, o2);
+        设 mt2 = ir下降方法符号法(rk2, n.method_name);
+        如果(mt2 == 空){
+            g_irl_reason = "方法「" + n.method_name + "」不在 IR 白名单里"
+                         + "(接收者 tk=" + rk2 + ")";
+            返回值 0;
+        };
+        设 na2 = 0;
+        如果(n.args != 空){ na2 = n.args.长度(); };
+        如果(na2 != mt2[1]){
+            g_irl_reason = "方法「" + n.method_name + "」要 " + mt2[1]
+                         + " 个实参，实得 " + na2;
+            返回值 0;
+        };
+        如果(na2 > IR_NARG_SLOTS - 1){
+            g_irl_reason = "方法实参超过 IR 入参槽上限";
+            返回值 0;
+        };
+        设 ai2 = 0;
+        假如(ai2 < na2){
+            如果(ir下降表达式可(sf, n.args.获取(ai2), d + 1) == 0){ 返回值 0; };
+            ai2 = ai2 + 1;
+        };
+        // 接收者是对象语境（它就是方法要操作的那个对象）。
+        返回值 irl操作数可(sf, o2, d + 1);
+    };
+
+    // 无实参的直接调用
+    如果(n.type == AST_CALL){
+        如果(IRL_关闭调用 == 1){
+            g_irl_reason = "调用支持已临时关闭(CALL-GATE 发射器调用约定待修)";
+            返回值 0;
+        };
+        设 cn = n.callee;
+        如果(cn == 空 || cn.type != AST_VAR){
+            g_irl_reason = "调用目标不是简单名字(AST_CALL.callee)";
+            返回值 0;
+        };
+        如果(ir下降调用可(cn.sval) == 0){ 返回值 0; };
+        设 na0 = 0;
+        如果(n.args != 空){ na0 = n.args.长度(); };
+        如果(na0 > IR_NARG_SLOTS){
+            g_irl_reason = "实参超过 IR 入参槽上限(nargs=" + na0 + ")";
+            返回值 0;
+        };
+        设 aj = 0;
+        假如(aj < na0){
+            如果(ir下降表达式可(sf, n.args.获取(aj), d + 1) == 0){ 返回值 0; };
+            aj = aj + 1;
+        };
+        返回值 1;
+    };
+
+    g_irl_reason = "不支持的表达式节点 type=" + n.type;
+    返回值 0;
+};
+
+// AT 运算符 → IR 指令名（无对应则返回 空）
+声明 ir下降双目名(op){
+    如果(op == TOK_PLUS){ 返回值 "add"; };
+    如果(op == TOK_MINUS){ 返回值 "sub"; };
+    如果(op == TOK_STAR){ 返回值 "mul"; };
+    如果(op == TOK_SLASH){ 返回值 "div"; };
+    如果(op == TOK_AMP){ 返回值 "and"; };
+    如果(op == TOK_BOR){ 返回值 "or"; };
+    如果(op == TOK_BXOR){ 返回值 "xor"; };
+    如果(op == TOK_SHL){ 返回值 "shl"; };
+    如果(op == TOK_SHR){ 返回值 "shr"; };
+    返回值 空;
+};
+
+// 是不是比较运算符
+声明 ir下降是比较(op){
+    如果(op == TOK_EQ || op == TOK_NE){ 返回值 1; };
+    如果(op == TOK_LT || op == TOK_GT){ 返回值 1; };
+    如果(op == TOK_LE || op == TOK_GE){ 返回值 1; };
+    返回值 0;
+};
+
+// 条件能否下降成"一个可 jz/jnz 的裸值"
+声明 ir下降条件可(sf, e, d){
+    创建 ASTNode:n;
+    n = e;
+    如果(n == 空){ g_irl_reason = "空条件"; 返回值 0; };
+    如果(d > IRL_深度上限){ g_irl_reason = "条件嵌套过深"; 返回值 0; };
+    如果(n.type == AST_BINARY && ir下降是比较(n.op) == 1){
+        // 走运行时的一侧也只要"能物化"（对象形参 vreg 就是对象指针）。
+        如果(irl比较走运行时(sf, n) == 1){
+            如果(irl操作数可(sf, n.lhs, d + 1) == 0){ 返回值 0; };
+            返回值 irl操作数可(sf, n.rhs, d + 1);
+        };
+        如果(ir下降表达式可(sf, n.lhs, d + 1) == 0){ 返回值 0; };
+        返回值 ir下降表达式可(sf, n.rhs, d + 1);
+    };
+    返回值 ir下降表达式可(sf, n, d);
+};
+
+// 下降条件 → [跳转指令名, 判定 vreg, 目标块]；
+// 语义：条件为真时跳到 target。失败返回 空。
+// 双目运算在有对象参与时要走的运行时函数。
+声明 irl双目运行时名(op){
+    如果(op == TOK_PLUS){ 返回值 "atl_add"; };
+    如果(op == TOK_MINUS){ 返回值 "atl_sub"; };
+    如果(op == TOK_STAR){ 返回值 "atl_mul"; };
+    如果(op == TOK_SLASH){ 返回值 "atl_div"; };
+    如果(op == TOK_PERCENT){ 返回值 "atl_mod"; };
+    返回值 空;
+};
+
+声明 irl比较走运行时(sf, e){
+    创建 ASTNode:n8;
+    n8 = e;
+    如果(n8 == 空 || n8.type != AST_BINARY){ 返回值 0; };
+    如果(irl表达式已是对象(sf, n8.lhs) == 1){ 返回值 1; };
+    如果(irl表达式已是对象(sf, n8.rhs) == 1){ 返回值 1; };
+    返回值 0;
+};
+
+
+// 发一个外部运行时调用，参数写在连续槽里。
+声明 irl发运行时调用(f, blk, sym, vals, 装箱表){
+    设 na = 0;
+    如果(vals != 空){ na = vals.长度(); };
+    设 vd = f.新虚拟寄存器();
+    设 slots = [];
+    设 si = 0;
+    假如(si < na){
+        slots.添加(f.新虚拟寄存器());
+        si = si + 1;
+    };
+    设 vi = 0;
+    假如(vi < na){
+        设 v = vals[vi];
+        设 pk = 0;
+        如果(装箱表 != 空 && vi < 装箱表.长度()){ pk = 装箱表[vi]; };
+        如果(pk == 1){ v = irl装箱(f, blk, v); };
+        irl拷(f, blk, slots[vi], v);
+        vi = vi + 1;
+    };
+    如果(na == 0){
+        ir发调用(f, blk, vd, sym, 0, IRCC_EXTERN);
+        返回值 vd;
+    };
+    ir发调用源(f, blk, vd, slots[0], sym, na, IRCC_EXTERN);
+    返回值 vd;
+};
+
+// 把"盒装比较的结果盒"变成可 jz/jnz 的裸值（载荷在 [+8]）。
+声明 irl比较真值(f, blk, vbox){
+    返回值 irl拆箱(f, blk, vbox);
+};
+
+声明 ir下降条件(sf, f, blk, e, target, d){
+    创建 ASTNode:n;
+    n = e;
+    如果(n == 空 || d > IRL_深度上限){ 返回值 空; };
+
+    如果(n.type == AST_BINARY && ir下降是比较(n.op) == 1){
+        设 op = n.op;
+        // 对象比较必须走运行时（裸 cmp 比的是指针，不是内容）。
+        如果(irl比较走运行时(sf, n) == 1){
+            设 symc = 空;
+            如果(op == TOK_EQ){ symc = "atl_eq"; };
+            如果(op == TOK_NE){ symc = "atl_ne"; };
+            如果(op == TOK_LT){ symc = "atl_lt"; };
+            如果(op == TOK_GT){ symc = "atl_gt"; };
+            如果(op == TOK_LE){ symc = "atl_le"; };
+            如果(op == TOK_GE){ symc = "atl_ge"; };
+            如果(symc == 空){
+                g_irl_reason = "对象比较没有对应的运行时函数(op=" + op + ")";
+                返回值 空;
+            };
+            设 va9 = ir下降表达式(sf, f, blk, n.lhs, d + 1);
+            如果(va9 < 0){ 返回值 空; };
+            设 vb9 = ir下降表达式(sf, f, blk, n.rhs, d + 1);
+            如果(vb9 < 0){ 返回值 空; };
+            // 装箱表必须逐侧由判据推出
+            设 盒化9 = [];
+            如果(irl表达式已是对象(sf, n.lhs) == 1){ 盒化9.添加(0); }否则{ 盒化9.添加(1); };
+            如果(irl表达式已是对象(sf, n.rhs) == 1){ 盒化9.添加(0); }否则{ 盒化9.添加(1); };
+            设 vbox9 = irl发运行时调用(f, blk, symc, [va9, vb9], 盒化9);
+            设 vt9 = irl比较真值(f, blk, vbox9);
+            // 照抄裸路径的极性表会把 != 判反。
+            ir发跳转(f, blk, "jnz", vt9, target);
+            返回值 "jnz";
+        };
+        如果(op == TOK_EQ || op == TOK_LT || op == TOK_GE){
+            设 va = ir下降表达式(sf, f, blk, n.lhs, d + 1);
+            如果(va < 0){ 返回值 空; };
+            设 vb = ir下降表达式(sf, f, blk, n.rhs, d + 1);
+            如果(vb < 0){ 返回值 空; };
+            设 vt = f.新虚拟寄存器();
+            // GE 用 cmp(a,b)，LT 用 cmp(a,b)；两者都取"减一"侧
+            如果(op == TOK_GE){
+                ir发二目(f, blk, "cmp", vt, va, vb);
+                设 v2 = f.新虚拟寄存器();
+                设 v1 = f.新虚拟寄存器();
+                ir发常量(f, blk, v1, 1);
+                ir发二目(f, blk, "add", v2, vt, v1);
+                ir发跳转(f, blk, "jnz", v2, target);
+                返回值 "jnz";
+            };
+            // EQ / LT
+            ir发二目(f, blk, "cmp", vt, va, vb);
+            如果(op == TOK_EQ){
+                ir发跳转(f, blk, "jz", vt, target);
+                返回值 "jz";
+            };
+            设 v2 = f.新虚拟寄存器();
+            设 v1 = f.新虚拟寄存器();
+            ir发常量(f, blk, v1, 1);
+            ir发二目(f, blk, "add", v2, vt, v1);
+            ir发跳转(f, blk, "jz", v2, target);
+            返回值 "jz";
+        };
+
+        // NE / GT / LE —— 取 cmp(b,a) 或非零侧
+        如果(op == TOK_NE){
+            设 va0 = ir下降表达式(sf, f, blk, n.lhs, d + 1);
+            如果(va0 < 0){ 返回值 空; };
+            设 vb0 = ir下降表达式(sf, f, blk, n.rhs, d + 1);
+            如果(vb0 < 0){ 返回值 空; };
+            设 vt0 = f.新虚拟寄存器();
+            ir发二目(f, blk, "cmp", vt0, va0, vb0);
+            ir发跳转(f, blk, "jnz", vt0, target);
+            返回值 "jnz";
+        };
+        // GT: cmp(b,a) == -1 ；LE: 非(a>b) 即 cmp(b,a) != -1
+        设 vb2 = ir下降表达式(sf, f, blk, n.rhs, d + 1);
+        如果(vb2 < 0){ 返回值 空; };
+        设 va2 = ir下降表达式(sf, f, blk, n.lhs, d + 1);
+        如果(va2 < 0){ 返回值 空; };
+        设 vt2 = f.新虚拟寄存器();
+        ir发二目(f, blk, "cmp", vt2, vb2, va2);
+        设 v22 = f.新虚拟寄存器();
+        设 v12 = f.新虚拟寄存器();
+        ir发常量(f, blk, v12, 1);
+        ir发二目(f, blk, "add", v22, vt2, v12);
+        如果(op == TOK_GT){
+            ir发跳转(f, blk, "jz", v22, target);
+            返回值 "jz";
+        };
+        ir发跳转(f, blk, "jnz", v22, target);
+        返回值 "jnz";
+    };
+
+    // 裸整数条件：非零即真
+    设 vc = ir下降表达式(sf, f, blk, n, d + 1);
+    如果(vc < 0){ 返回值 空; };
+    ir发跳转(f, blk, "jnz", vc, target);
+    返回值 "jnz";
+};
+
+// 单条语句能否下降
+声明 ir下降语句可(sf, s, d){
+    创建 ASTNode:n;
+    n = s;
+    如果(n == 空){ g_irl_reason = "空语句"; 返回值 0; };
+    如果(n.storage_type > 0){ g_irl_reason = "静态类型写入需要运行时校验"; 返回值 0; };
+    如果(d > IRL_深度上限){ g_irl_reason = "语句嵌套过深"; 返回值 0; };
+
+    如果(n.type == AST_VARDECL){
+        如果(n.var_names == 空){ g_irl_reason = "变量声明没有名字表"; 返回值 0; };
+        如果(n.var_names.长度() != 1){ g_irl_reason = "声明一次只能一个变量(v1)"; 返回值 0; };
+        如果(n.var_inits == 空){ g_irl_reason = "变量声明没有初值(v1)"; 返回值 0; };
+        如果(n.var_inits.长度() != 1){ g_irl_reason = "声明初值个数不为 1(v1)"; 返回值 0; };
+        设 vn = n.var_names.获取(0);
+        如果(ir下降变量形态(sf, vn) != 0){
+            g_irl_reason = "声明的局部 " + vn + " 不是裸整数局部";
+            返回值 0;
+        };
+        创建 ASTNode:init;
+        init = n.var_inits.获取(0);
+        返回值 ir下降表达式可(sf, init, d + 1);
+    };
+
+    如果(n.type == AST_ASSIGN){
+        创建 ASTNode:lhs;
+        lhs = n.lhs;
+        创建 ASTNode:rhs;
+        rhs = n.rhs;
+        如果(lhs == 空 || lhs.type != AST_VAR){
+            g_irl_reason = "赋值左值不是简单变量(v1)";
+            返回值 0;
+        };
+        创建 SemNode:lsn;
+        lsn = lhs.sem;
+        如果(lsn == 空){ g_irl_reason = "赋值左值无语义绑定"; 返回值 0; };
+        如果(lsn.kind == SN_GLOBAL){
+            如果(irl是整数全局(lhs.sval) == 0){
+                g_irl_reason = "全局变量 " + lhs.sval + " 不在整数全局白名单里"
+                             + "（只收顶层 `设 name = 整数字面量`）";
+                返回值 0;
+            };
+        } 否则 {
+            如果(ir下降变量形态(sf, lhs.sval) < 0){
+                g_irl_reason = "赋值目标 " + lhs.sval + " 不可下降为裸整数";
+                返回值 0;
+            };
+        };
+        返回值 ir下降表达式可(sf, rhs, d + 1);
+    };
+
+    如果(n.type == AST_RETURN){
+        创建 ASTNode:rv;
+        rv = n.ret_value;
+        如果(rv == 空){ g_irl_reason = "返回语句没有返回值"; 返回值 0; };
+        返回值 ir下降表达式可(sf, rv, d + 1);
+    };
+
+    如果(n.type == AST_IF){
+        如果(ir下降条件可(sf, n.cond, d + 1) == 0){ 返回值 0; };
+        创建 ASTNode:tb;
+        tb = n.then_block;
+        如果(tb == 空){ g_irl_reason = "如果 没有 then 块"; 返回值 0; };
+        如果(ir下降语句表可(sf, tb, d + 1) == 0){ 返回值 0; };
+        创建 ASTNode:eb;
+        eb = n.else_block;
+        如果(eb == 空){ 返回值 1; };
+        返回值 ir下降语句表可(sf, eb, d + 1);
+    };
+
+    如果(n.type == AST_LOOP){
+        如果(n.loop_kind != LOOP_COND){
+            g_irl_reason = "只支持 循环(条件){...}（重复/C风格/foreach/无限走文本后端；loop_kind=" + n.loop_kind + "）";
+            返回值 0;
+        };
+        如果(ir下降条件可(sf, n.loop_cond, d + 1) == 0){ 返回值 0; };
+        创建 ASTNode:lb;
+        lb = n.loop_body;
+        如果(lb == 空){ g_irl_reason = "循环没有循环体"; 返回值 0; };
+        返回值 ir下降语句表可(sf, lb, d + 1);
+    };
+
+    // 表达式语句（调用当语句）
+    如果(n.type == AST_EXPRSTMT){
+        如果(IRL_关闭调用 == 1){
+            g_irl_reason = "调用支持已临时关闭(CALL-GATE 发射器调用约定待修)";
+            返回值 0;
+        };
+        创建 ASTNode:op2;
+        op2 = n.operand;
+        如果(op2 == 空){ g_irl_reason = "表达式语句没有操作数"; 返回值 0; };
+        如果(op2.type != AST_CALL){
+            g_irl_reason = "表达式语句只支持直接调用(operand type=" + op2.type + ")";
+            返回值 0;
+        };
+        设 cn3 = op2.callee;
+        如果(cn3 == 空 || cn3.type != AST_VAR){
+            g_irl_reason = "调用目标不是简单名字(AST_CALL.callee)";
+            返回值 0;
+        };
+        如果(ir下降调用可(cn3.sval) == 0){ 返回值 0; };
+        设 na2 = 0;
+        如果(op2.args != 空){ na2 = op2.args.长度(); };
+        如果(na2 > IR_NARG_SLOTS){
+            g_irl_reason = "实参超过 IR 入参槽上限(nargs=" + na2 + ")";
+            返回值 0;
+        };
+        设 aj2 = 0;
+        假如(aj2 < na2){
+            如果(ir下降表达式可(sf, op2.args.获取(aj2), d + 1) == 0){ 返回值 0; };
+            aj2 = aj2 + 1;
+        };
+        返回值 1;
+    };
+
+    g_irl_reason = "不支持的语句节点 type=" + n.type;
+    返回值 0;
+};
+
+// 一个语句表（块体）能否下降
+声明 ir下降语句表可(sf, body, d){
+    创建 ASTNode:b;
+    b = body;
+    如果(b == 空){ 返回值 1; };
+    如果(b.children == 空){ 返回值 1; };
+    设 n = b.children.长度();
+    设 i = 0;
+    假如(i < n){
+        创建 ASTNode:s;
+        s = b.children.获取(i);
+        如果(ir下降语句可(sf, s, d + 1) == 0){ 返回值 0; };
+        i = i + 1;
+    };
+    返回值 1;
+};
+
+// 判定器必须和下降器给出同一个答案，否则普查（用判定器）会虚报可迁移函数数。
+声明 ir下降总返回(body){
+    创建 ASTNode:b;
+    b = body;
+    如果(b == 空){ 返回值 0; };
+    如果(b.children == 空){ 返回值 0; };
+    设 n = b.children.长度();
+    创建 ASTNode:last;
+    last = b.children.获取(n - 1);
+    如果(last == 空){ 返回值 0; };
+    如果(last.type == AST_RETURN){ 返回值 1; };
+    如果(last.type == AST_IF){
+        创建 ASTNode:eb;
+        eb = last.else_block;
+        如果(eb == 空){ 返回值 0; };
+        如果(ir下降总返回(last.then_block) == 0){ 返回值 0; };
+        返回值 ir下降总返回(eb);
+    };
+    返回值 0;
+};
+
+// 整个函数体能否下降。
+声明 irl反查函数名(sf){
+    设 i = 0;
+    假如(i < g_sem_funcs.长度()){
+        创建 SemMethod:mm;
+        mm = g_sem_funcs.获取(i);
+        如果(mm.sem_func == sf){ 返回值 mm.name; };
+        i = i + 1;
+    };
+    返回值 空;
+};
+
+声明 ir下降可(sf, body){
+    // 判定器也要有当前函数名，否则形参类型回填在判定阶段生效不了
+    // 走 ir下降函数 判「可」，直接判却是「接收者 tk=-1」，自相矛盾。
+    如果(g_irl_cur_fname == 空 || g_irl_cur_fname == ""){
+        设 wn = irl反查函数名(sf);
+        如果(wn != 空){ g_irl_cur_fname = wn; };
+    };
+    如果(g_irl_cur_sf == 空){ g_irl_cur_sf = sf; };
+    创建 ASTNode:b;
+    b = body;
+    如果(sf == 空){ g_irl_reason = "没有语义函数"; 返回值 0; };
+    如果(b == 空){ g_irl_reason = "函数体为空"; 返回值 0; };
+    如果(b.type != AST_BLOCK){ g_irl_reason = "函数体不是块(type=" + b.type + ")"; 返回值 0; };
+    如果(b.children == 空){ g_irl_reason = "函数体没有语句"; 返回值 0; };
+
+    // 参数可以是装箱整数，入口统一拆箱。
+    // 上限来自 IR 的入参槽数（v0..v3 对应 rcx/rdx/r8/r9）。
+    设 入参上限 = IR_NARG_SLOTS;
+    设 槽说明 = "";
+    // 显式定型后再读字段
+    创建 SemFunc:sfmv;
+    sfmv = sf;
+    如果(sfmv.owner_cls != 空){
+        入参上限 = IR_NARG_SLOTS - 1;
+        槽说明 = "；类方法 this 占 rcx，仅 rdx/r8/r9 可用";
+    };
+    如果(sf.nparams > 入参上限){
+        g_irl_reason = "参数超过 IR 入参槽上限(nparams=" + sf.nparams
+                     + " > " + 入参上限 + ")" + 槽说明;
+        返回值 0;
+    };
+
+    如果(b.children.长度() == 0){ g_irl_reason = "函数体没有语句"; 返回值 0; };
+    irl建整数全局表();
+    irl建全局类型表();
+    irl建形参串表();
+    设 pcn = sf.nparams;
+    如果(sf.locals.长度() < pcn){ pcn = sf.locals.长度(); };
+    设 pci = 0;
+    假如(pci < pcn){
+        创建 SemLocal:plc;
+        plc = sf.locals.获取(pci);
+        设 语义是整数 = 0;
+        如果(plc.type_kind == 1){ 语义是整数 = 1; };
+        如果(语义是整数 == 1){
+            设 调用点是串 = irl形参是串(g_irl_cur_fname, plc.name);
+            如果(调用点是串 == 1){
+                g_irl_reason = "形参 " + plc.name
+                             + " 的类型证据自相矛盾(语义=整数, 调用点=字符串字面量) ⇒ 不猜，拒绝";
+                返回值 0;
+            };
+        };
+        pci = pci + 1;
+    };
+    如果(ir下降语句表可(sf, b, 0) == 0){ 返回值 0; };
+    如果(ir下降总返回(b) == 0){
+        g_irl_reason = "有路径没有返回值(函数会落空)";
+        返回值 0;
+    };
+    返回值 1;
+};
+
+设 IRL_关闭调用 = 0;
+
+// 调用支持（第 1 步：无实参的直接函数调用 + 调用当语句）
+// 返回 [label, ret_type_kind]；找不到返回 空。
+声明 ir下降调用目标(name){
+    设 i = 0;
+    假如(i < g_sem_funcs.长度()){
+        创建 SemMethod:mm;
+        mm = g_sem_funcs.获取(i);
+        如果(mm.name == name){
+            如果(mm.is_extern == 1){
+                g_irl_reason = "外部函数调用 " + name + " 暂不下降 IR（extern ABI 未证明）";
+                返回值 空;
+            };
+            创建 SemFunc:sf2;
+            sf2 = mm.sem_func;
+            设 rk = 0;
+            设 pks = [];
+            如果(sf2 != 空){
+                rk = sf2.ret_type_kind;
+                设 li = 0;
+                假如(li < sf2.nparams && li < sf2.locals.长度()){
+                    创建 SemLocal:pl;
+                    pl = sf2.locals.获取(li);
+                    pks.添加(pl.type_kind);
+                    li = li + 1;
+                };
+            };
+            设 out = [];
+            设 idtxt = "" + mm.id;
+            设 dg = 0;
+            设 dj = 0;
+            假如(dj < idtxt.长度()){
+                设 dc = idtxt.字节(dj);
+                如果(dc >= 48 && dc <= 57){ dg = dg + 1; };
+                dj = dj + 1;
+            };
+            如果(idtxt.长度() == 0 || dg != idtxt.长度()){
+                g_irl_reason = "调用目标 " + name + " 的 id 不是数字(idtxt=[" + idtxt + "])";
+                返回值 空;
+            };
+            如果(mm.kind == 1){
+                out.添加("__atl_func_" + idtxt);
+            } 否则 {
+                如果(mm.kind == 0){
+                    out.添加("__atl_method_" + idtxt);
+                } 否则 {
+                    如果(mm.kind == 2){
+                        out.添加("__atl_hook_" + idtxt);
+                    } 否则 {
+                        out.添加("__atl_lambda_" + idtxt);
+                    };
+                };
+            };
+            out.添加(rk);
+            out.添加(pks);
+            返回值 out;
+        };
+        i = i + 1;
+    };
+    返回值 空;
+};
+
+// 实参 vreg 和对应的源表达式必须一一对应。对象值原样传递，裸整数才按形参装箱。
+声明 ir下降调用N(f, blk, name, args, expressions){
+    设 tgt = ir下降调用目标(name);
+    如果(tgt == 空){
+        g_irl_reason = "调用目标 " + name + " 不在 g_sem_funcs 里（只能调顶层函数）";
+        返回值 -1;
+    };
+    设 na = 0;
+    如果(args != 空){ na = args.长度(); };
+    如果(na > IR_NARG_SLOTS){
+        g_irl_reason = "实参超过 IR 入参槽上限(nargs=" + na + ")";
+        返回值 -1;
+    };
+    设 vd = f.新虚拟寄存器();
+    设 slots = [];
+    设 si = 0;
+    假如(si < na){
+        slots.添加(f.新虚拟寄存器());
+        si = si + 1;
+    };
+    设 pks = tgt[2];
+    如果(pks == 空 || pks.长度() != na){
+        g_irl_reason = "直接调用参数个数不匹配，默认参数和变参交给文本后端";
+        返回值 -1;
+    };
+    设 ai = 0;
+    假如(ai < na){
+        设 val = args[ai];
+        设 obj = irl表达式已是对象(g_irl_cur_sf, expressions.获取(ai));
+        如果(pks[ai] == 1){
+            如果(obj == 1){
+                g_irl_reason = "对象实参不能直接传给裸整数形参";
+                返回值 -1;
+            };
+        }又如果(obj == 0){
+            val = irl装箱(f, blk, val);
+        };
+        irl拷(f, blk, slots[ai], val);
+        ai = ai + 1;
+    };
+    // 调用点之前发安全点，把当前根集交给运行时
+    设 根集z = irl收集根集();
+    ir发安全点(f, blk, 根集z);
+    ir发调用(f, blk, vd, tgt[0], na, IRCC_INTERNAL);
+    设 rk = tgt[1];
+    如果(rk != 1){
+        设 vu = f.新虚拟寄存器();
+        ir发立即(f, blk, "load", vu, vd, 8);
+        返回值 vu;
+    };
+    返回值 vd;
+};
+
+// 调用是否可下降（无实参、目标可解析）
+声明 ir下降调用可(name){
+    设 tgt = ir下降调用目标(name);
+    如果(tgt == 空){
+        g_irl_reason = "调用目标 " + name + " 不在 g_sem_funcs 里（只能调顶层函数）";
+        返回值 0;
+    };
+    // 单变量测试：只放开跨出口
+    返回值 1;
+};
+
+
+// 收窄（按跨调用的活跃值）留作后续优化。
+
+声明 irl收集根集(){
+    设 out = [];
+    设 i = 0;
+    假如(i < g_irl_vregs.长度()){
+        设 v = g_irl_vregs[i];
+        如果(irl在表(out, v) == 0){
+            out.添加(v);
+        };
+        i = i + 1;
+    };
+    返回值 out;
+};
+
+声明 irl会被IR发射(name){
+    如果(name.长度() < 4){ 返回值 0; };
+    如果(name.子字符串(0, 4) == "irf_"){ 返回值 1; };
+    返回值 0;
+};
+
+// AST_METHODCALL（type=37）—— 只开"无实参 + 返回裸整数"的最窄一档
+// 方法名 → 运行时符号。接收者静态类型用来区分"字符串长度"与"列表长度"
+// 扩表：返回 [运行时符号, 元数, 是否裸整数返回]。
+声明 ir下降方法符号法(rk, mname){
+    如果(mname == "长度"){
+        设 o0 = [];
+        o0.添加("atl_str_len");
+        o0.添加(0);
+        o0.添加(1);
+        返回值 o0;
+    };
+    如果(rk < 0){
+        返回值 空;
+    };
+    设 out = [];
+    // atl_str_len 按标签区分字符串和列表。
+    如果(mname == "长度"){
+        out.添加("atl_str_len");
+        out.添加(0);
+        out.添加(1);
+        返回值 out;
+    };
+    如果(mname == "子字符串" && rk == T_STR){
+        out.添加("atl_str_sub");
+        out.添加(2);
+        out.添加(0);          // 返回字符串指针：原样带走
+        返回值 out;
+    };
+    如果(mname == "获取" && rk != T_STR){
+        out.添加("atl_list_get");
+        out.添加(1);
+        out.添加(0);          // 返回盒或裸：原样带走
+        返回值 out;
+    };
+    返回值 空;
+};
+
+设 g_irl_str_params = [];
+
+声明 irl形参是串(fname, pname){
+    设 key = fname + "." + pname;
+    设 i = 0;
+    假如(i < g_irl_str_params.长度()){
+        如果(g_irl_str_params[i] == key){ 返回值 1; };
+        i = i + 1;
+    };
+    返回值 0;
+};
+
+// 扫全部调用点，回填字符串形参
+设 g_irl_sp_nfuncs = -1;
+声明 irl建形参串表(){
+    // 指纹把类方法也算进去
+    设 nmeth = 0;
+    设 ci0 = 0;
+    假如(ci0 < g_sem_classes.长度()){
+        创建 SemClass:c0;
+        c0 = g_sem_classes.获取(ci0);
+        nmeth = nmeth + c0.methods.长度();
+        ci0 = ci0 + 1;
+    };
+    设 nf = g_sem_funcs.长度() * 100000 + nmeth;
+    如果(g_irl_sp_nfuncs == nf){ 返回值 0; };
+    g_irl_sp_nfuncs = nf;
+    g_irl_str_params = [];
+    设 fi = 0;
+    假如(fi < g_sem_funcs.长度()){
+        创建 SemMethod:fm;
+        fm = g_sem_funcs.获取(fi);
+        创建 ASTNode:ffn;
+        ffn = fm.func;
+        如果(ffn != 空 && fm.name != 空){
+            irl扫调用点(ffn.then_block, fm.name);
+        };
+        fi = fi + 1;
+    };
+    // 补漏：类方法的函数体也必须扫
+    设 ci = 0;
+    假如(ci < g_sem_classes.长度()){
+        创建 SemClass:cl0;
+        cl0 = g_sem_classes.获取(ci);
+        设 mi = 0;
+        假如(mi < cl0.methods.长度()){
+            创建 SemMethod:mm0;
+            mm0 = cl0.methods.获取(mi);
+            创建 ASTNode:mfn;
+            mfn = mm0.func;
+            如果(mfn != 空 && mm0.name != 空){
+                irl扫调用点(mfn.then_block, mm0.name);
+            };
+            mi = mi + 1;
+        };
+        ci = ci + 1;
+    };
+    // 顶层语句也会调用函数
+    设 ti2 = 0;
+    假如(ti2 < g_sem_top_exprs.长度()){
+        irl扫调用点(g_sem_top_exprs.获取(ti2), "");
+        ti2 = ti2 + 1;
+    };
+};
+
+// 设 s = zz("abcd");(VARDECL.var_inits) 的字符串实参从未被看见。
+// 编成字符串长度 atl_str_len，对 ArrayList 实例(tag=7)恒返回 0，循环一次不进。
+声明 irl扫调用点(node, fname){
+    创建 ASTNode:n;
+    n = node;
+    如果(n == 空){ 返回值 0; };
+    如果(n.type == AST_CALL && n.callee != 空 && n.args != 空){
+        如果(n.callee.type == AST_VAR){
+            irl回填形参(n.callee.sval, n, fname);
+        };
+    };
+    irl扫调用点(n.operand, fname);
+    irl扫调用点(n.lhs, fname);
+    irl扫调用点(n.rhs, fname);
+    irl扫调用点(n.obj, fname);
+    irl扫调用点(n.index, fname);
+    irl扫调用点(n.callee, fname);
+    irl扫调用点(n.cond, fname);
+    irl扫调用点(n.ret_value, fname);
+    irl扫调用点(n.loop_init, fname);
+    irl扫调用点(n.loop_cond, fname);
+    irl扫调用点(n.loop_step, fname);
+    irl扫调用点(n.loop_count, fname);
+    irl扫调用点(n.loop_body, fname);
+    irl扫调用点(n.case_cond, fname);
+    irl扫调用点(n.base_expr, fname);
+    irl扫调用点(n.pair_left, fname);
+    irl扫调用点(n.pair_right, fname);
+    irl扫调用点(n.color_expr, fname);
+    irl扫调用点(n.alpha_expr, fname);
+    irl扫调用点(n.block_arg, fname);
+    irl扫调用点(n.event_expr, fname);
+    irl扫调用点(n.call_node, fname);
+    irl扫调用点(n.lambda_func, fname);
+    irl扫调用点(n.show_w_expr, fname);
+    irl扫调用点(n.show_h_expr, fname);
+    设 li = 0;
+    如果(n.children != 空){
+        li = 0;
+        假如(li < n.children.长度()){
+            irl扫调用点(n.children.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.args != 空){
+        li = 0;
+        假如(li < n.args.长度()){
+            irl扫调用点(n.args.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.var_inits != 空){
+        li = 0;
+        假如(li < n.var_inits.长度()){
+            irl扫调用点(n.var_inits.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.then_block != 空){
+        // 嵌套块里的调用点全部漏扫。单节点递归后由 AST_BLOCK 的 children 分支遍历。
+        irl扫调用点(n.then_block, fname);
+    };
+    如果(n.else_block != 空){
+        irl扫调用点(n.else_block, fname);
+    };
+    如果(n.catch_block != 空){
+        irl扫调用点(n.catch_block, fname);
+    };
+    如果(n.finally_block != 空){
+        irl扫调用点(n.finally_block, fname);
+    };
+    如果(n.new_args != 空){
+        li = 0;
+        假如(li < n.new_args.长度()){
+            irl扫调用点(n.new_args.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.show_args != 空){
+        li = 0;
+        假如(li < n.show_args.长度()){
+            irl扫调用点(n.show_args.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.named_args != 空){
+        li = 0;
+        假如(li < n.named_args.长度()){
+            irl扫调用点(n.named_args.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.second_args != 空){
+        li = 0;
+        假如(li < n.second_args.长度()){
+            irl扫调用点(n.second_args.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.filters != 空){
+        li = 0;
+        假如(li < n.filters.长度()){
+            irl扫调用点(n.filters.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.cls_members != 空){
+        li = 0;
+        假如(li < n.cls_members.长度()){
+            irl扫调用点(n.cls_members.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.pkg_members != 空){
+        li = 0;
+        假如(li < n.pkg_members.长度()){
+            irl扫调用点(n.pkg_members.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.struct_types != 空){
+        li = 0;
+        假如(li < n.struct_types.长度()){
+            irl扫调用点(n.struct_types.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.fn_params != 空){
+        li = 0;
+        假如(li < n.fn_params.长度()){
+            irl扫调用点(n.fn_params.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.fn_param_defaults != 空){
+        li = 0;
+        假如(li < n.fn_param_defaults.长度()){
+            irl扫调用点(n.fn_param_defaults.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.case_type_names != 空){
+        li = 0;
+        假如(li < n.case_type_names.长度()){
+            irl扫调用点(n.case_type_names.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.case_destruct_vars != 空){
+        li = 0;
+        假如(li < n.case_destruct_vars.长度()){
+            irl扫调用点(n.case_destruct_vars.获取(li), fname);
+            li = li + 1;
+        };
+    };
+    如果(n.rf_body != 空){
+        // rf_body 是 AST_BLOCK(ASTNode)，不是列表；单节点递归。
+        irl扫调用点(n.rf_body, fname);
+    };
+    返回值 0;
+};
+
+// 把 callee(args) 里"是字符串字面量"的位置，回填到被调方的形参名上。
+// 改收调用节点 cn（而不是 args 列表）—— 列表作为形参传进来会丢长度。
+声明 irl回填形参(callee, cn, fname){
+    如果(cn == 空){ 返回值 0; };
+    如果(cn.args == 空){ 返回值 0; };
+    // 实参列表应先拷进显式声明了类型的 ArrayList 局部，再用它取长度/取项。
+    // ax.获取(ai) 才稳定走 ArrayList.获取 类方法。
+    创建 ArrayList:ax;
+    ax = cn.args;
+    设 ti = 0;
+    假如(ti < g_sem_funcs.长度()){
+        创建 SemMethod:tm;
+        tm = g_sem_funcs.获取(ti);
+        如果(tm.name == callee && tm.sem_func != 空){
+            创建 SemFunc:tsf;
+            tsf = tm.sem_func;
+            // 循环上界取三者最小值（避免在 循环 条件里用 &&，未经验证）
+            设 lim = ax.长度();
+            如果(tsf.nparams < lim){ lim = tsf.nparams; };
+            如果(tsf.locals.长度() < lim){ lim = tsf.locals.长度(); };
+            设 ai = 0;
+            假如(ai < lim){
+                创建 ASTNode:ag;
+                ag = ax.获取(ai);
+                创建 SemLocal:pl2;
+                pl2 = tsf.locals.获取(ai);
+                如果(pl2.name != 空){
+                    设 isStr = 0;
+                    如果(ag != 空 && ag.type == AST_LITERAL && ag.op == LIT_STRING){ isStr = 1; };
+                    如果(isStr == 1){
+                        设 key = tm.name + "." + pl2.name;
+                        设 dup = 0;
+                        设 si = 0;
+                        假如(si < g_irl_str_params.长度()){
+                            如果(g_irl_str_params[si] == key){ dup = 1; };
+                            si = si + 1;
+                        };
+                        如果(dup == 0){ g_irl_str_params.添加(key); };
+                    } 否则 {
+                        设 key2 = tm.name + "." + pl2.name;
+                        设 si2 = 0;
+                        假如(si2 < g_irl_str_params.长度()){
+                            如果(g_irl_str_params[si2] == key2){
+                                g_irl_str_params.删除(si2);
+                                跳出;
+                            };
+                            si2 = si2 + 1;
+                        };
+                    };
+                };
+                ai = ai + 1;
+            };
+            跳出;
+        };
+        ti = ti + 1;
+    };
+    返回值 0;
+};
+
+// 1 表示"运行时给的是盒，要按 [+8] 拆箱成裸整数"。
+声明 irl表达式已是对象(sf, e){
+    创建 ASTNode:n9;
+    n9 = e;
+    如果(n9 == 空){ 返回值 0; };
+    如果(n9.type == AST_LITERAL && n9.op == LIT_STRING){ 返回值 1; };
+    // 缺陷 K：形参也可能是对象
+    // 还按"裸整数"处理 —— 两处必须同源。
+    如果(n9.type == AST_VAR && n9.sval != 空){
+        如果(irl形参是对象值(sf, n9.sval) == 1){ 返回值 1; };
+        如果(irl形参是串(g_irl_cur_fname, n9.sval) == 1){ 返回值 1; };
+    };
+    如果(n9.type == AST_METHODCALL){
+        设 rk9 = ir下降接收者(-1, n9.obj);
+        设 mt9 = ir下降方法符号法(rk9, n9.method_name);
+        如果(mt9 != 空 && mt9[2] == 0){ 返回值 1; };
+    };
+    如果(n9.type == AST_BINARY){
+        如果(irl双目运行时名(n9.op) != 空){
+            如果(irl表达式已是对象(sf, n9.lhs) == 1){ 返回值 1; };
+            如果(irl表达式已是对象(sf, n9.rhs) == 1){ 返回值 1; };
+        };
+    };
+    返回值 0;
+};
+
+声明 ir下降接收者(rk, obj){
+    创建 ASTNode:o;
+    o = obj;
+    如果(o == 空){ 返回值 -1; };
+    创建 SemNode:sn;
+    sn = o.sem;
+    设 k = 0;
+    如果(sn != 空){ k = sn.type_kind; };
+    如果(k != 0){ 返回值 k; };
+    // irl接收者类型_fb：先按全局类型表查
+    如果(o.type == AST_VAR){
+        设 gk = irl全局类型(o.sval);
+        如果(gk == 3){ 返回值 T_NONINT; };
+        如果(gk == 2){ 返回值 T_STR; };
+        如果(gk == 1){ 返回值 T_INT; };
+        // 再回退到 SemLocal（函数参数/局部）
+        如果(g_irl_cur_sf != 空){
+            创建 SemLocal:sl;
+            sl = sem_find_local(g_irl_cur_sf, o.sval);
+            如果(sl != 空 && sl.type_kind != 0){ 返回值 sl.type_kind; };
+        };
+        如果(g_irl_cur_fname != 空 && o.sval != 空){
+            如果(irl形参是串(g_irl_cur_fname, o.sval) == 1){ 返回值 T_STR; };
+        };
+    };
+    返回值 -1;
+};
+
+// 下降
+
+声明 irl清映射(){
+    g_irl_names = [];
+    g_irl_vregs = [];
+    返回值 0;
+};
+
+声明 irl查(name){
+    设 i = 0;
+    假如(i < g_irl_names.长度()){
+        如果(g_irl_names[i] == name){ 返回值 g_irl_vregs[i]; };
+        i = i + 1;
+    };
+    返回值 -1;
+};
+
+声明 irl登记(name, v){
+    设 i = 0;
+    假如(i < g_irl_names.长度()){
+        如果(g_irl_names[i] == name){
+            g_irl_vregs[i] = v;
+            返回值 0;
+        };
+        i = i + 1;
+    };
+    g_irl_names.添加(name);
+    g_irl_vregs.添加(v);
+    返回值 0;
+};
+
+// 映射快照 / 合并（v3 分支必需）
+// 拷贝使用 mov，避免为零常量分配额外的寄存器和生成溢出检查。
+声明 irl快照名(){
+    设 out = [];
+    设 i = 0;
+    假如(i < g_irl_names.长度()){
+        out.添加(g_irl_names[i]);
+        i = i + 1;
+    };
+    返回值 out;
+};
+声明 irl快照值(){
+    设 out = [];
+    设 i = 0;
+    假如(i < g_irl_vregs.长度()){
+        out.添加(g_irl_vregs[i]);
+        i = i + 1;
+    };
+    返回值 out;
+};
+声明 irl查表(names, vregs, name){
+    设 i = 0;
+    假如(i < names.长度()){
+        如果(names[i] == name){ 返回值 vregs[i]; };
+        i = i + 1;
+    };
+    返回值 -1;
+};
+// 后续分支里的 irl登记 会把快照本身改掉，汇合点读到的就不是"进入分支前"的状态了。
+声明 irl拷贝表(lst){
+    设 out = [];
+    设 i = 0;
+    假如(i < lst.长度()){
+        out.添加(lst[i]);
+        i = i + 1;
+    };
+    返回值 out;
+};
+声明 irl装表(names, vregs){
+    g_irl_names = irl拷贝表(names);
+    g_irl_vregs = irl拷贝表(vregs);
+    返回值 0;
+};
+// 拷贝：vd = vsrc
+声明 irl拷(f, blk, vd, vsrc){
+    ir发立即(f, blk, "mov", vd, vsrc, 0);
+    返回值 0;
+};
+
+声明 irl装箱(f, blk, vraw){
+    设 v_arg = f.新虚拟寄存器();
+    设 v_box = f.新虚拟寄存器();
+    irl拷(f, blk, v_arg, vraw);
+    ir发调用源(f, blk, v_box, v_arg, "atl_int", 1, 0);
+    返回值 v_box;
+};
+
+声明 irl拆箱(f, blk, vbox){
+    设 vd = f.新虚拟寄存器();
+    ir发立即(f, blk, "load", vd, vbox, 8);
+    返回值 vd;
+};
+
+声明 irl全局符号(off){
+     返回值 sem_global_label(off);
+};
+
+// 全局读：槽里存的是盒指针，所以要读两层。
+// 即槽里放的是指向盒的指针，不是裸值。
+声明 irl读全局(f, blk, off){
+    如果(sem_is_int_global(off) == 1){
+        设 vgr = f.新虚拟寄存器();
+        ir发符号(f, blk, vgr, sem_global_raw_label(off));
+        设 vdr = f.新虚拟寄存器();
+        ir发立即(f, blk, "load", vdr, vgr, 0);
+        返回值 vdr;
+    };
+    设 vg = f.新虚拟寄存器();
+    ir发符号(f, blk, vg, irl全局符号(off));
+    设 vbox = f.新虚拟寄存器();
+    ir发立即(f, blk, "load", vbox, vg, 0);
+    返回值 irl拆箱(f, blk, vbox);
+};
+
+// 定案：全局槽是盒指针，所以写必须装箱、读必须拆箱 —— 两侧对称。
+声明 irl写全局(f, blk, off, vraw){
+    如果(sem_is_int_global(off) == 1){
+        设 vgr2 = f.新虚拟寄存器();
+        ir发符号(f, blk, vgr2, sem_global_raw_label(off));
+        ir发立即(f, blk, "store", vgr2, vraw, 0);
+    };
+    设 vbox = irl装箱(f, blk, vraw);
+    设 vg = f.新虚拟寄存器();
+    ir发符号(f, blk, vg, irl全局符号(off));
+    ir发立即(f, blk, "store", vg, vbox, 0);
+    返回值 0;
+};
+
+// 下降表达式 → 返回承载该值的 vreg；失败返回 -1（并写明原因）
+声明 ir下降表达式(sf, f, blk, e, d){
+    创建 ASTNode:n;
+    n = e;
+    如果(n == 空 || d > IRL_深度上限){
+        g_irl_reason = "表达式为空或嵌套过深";
+        返回值 -1;
+    };
+
+    如果(n.type == AST_LITERAL){
+        设 vd = f.新虚拟寄存器();
+        如果(n.op == LIT_STRING){
+            ir发字符串(f, blk, vd, n.sval);
+            返回值 vd;
+        };
+        ir发常量(f, blk, vd, n.ival);
+        返回值 vd;
+    };
+
+    如果(n.type == AST_VAR){
+        创建 SemNode:snv;
+        snv = n.sem;
+        如果(snv != 空 && snv.kind == SN_GLOBAL){
+            返回值 irl读全局(f, blk, snv.offset);
+        };
+        设 v = irl查(n.sval);
+        如果(v < 0){
+            g_irl_reason = "变量 " + n.sval + " 不在 vreg 映射里(绑定 " +
+                           g_irl_names.长度() + " 个: " + g_irl_names.长度() + ")";
+        };
+        返回值 v;
+    };
+
+    如果(n.type == AST_BINARY){
+        设 走运行时 = 0;
+        如果(irl表达式已是对象(sf, n.lhs) == 1){ 走运行时 = 1; };
+        如果(irl表达式已是对象(sf, n.rhs) == 1){ 走运行时 = 1; };
+        如果(走运行时 == 1){
+            设 symr = irl双目运行时名(n.op);
+            如果(symr == 空){
+                g_irl_reason = "对象双目运算没有运行时函数(op=" + n.op + ")";
+                返回值 -1;
+            };
+            // 由装箱表逐侧决定是否装箱。
+            设 va8 = ir下降表达式(sf, f, blk, n.lhs, d + 1);
+            如果(va8 < 0){ 返回值 -1; };
+            设 vb8 = ir下降表达式(sf, f, blk, n.rhs, d + 1);
+            如果(vb8 < 0){ 返回值 -1; };
+            设 bk8 = [];
+            如果(irl表达式已是对象(sf, n.lhs) == 1){ bk8.添加(0); }否则{ bk8.添加(1); };
+            如果(irl表达式已是对象(sf, n.rhs) == 1){ bk8.添加(0); }否则{ bk8.添加(1); };
+            返回值 irl发运行时调用(f, blk, symr, [va8, vb8], bk8);
+        };
+        设 vl = ir下降表达式(sf, f, blk, n.lhs, d + 1);
+        如果(vl < 0){ 返回值 -1; };
+        设 vd = f.新虚拟寄存器();
+        如果(n.op == TOK_SHL || n.op == TOK_SHR){
+            创建 ASTNode:rr;
+            rr = n.rhs;
+            ir发立即(f, blk, ir下降双目名(n.op), vd, vl, rr.ival);
+            返回值 vd;
+        };
+        设 vr = ir下降表达式(sf, f, blk, n.rhs, d + 1);
+        如果(vr < 0){ 返回值 -1; };
+        ir发二目(f, blk, ir下降双目名(n.op), vd, vl, vr);
+        返回值 vd;
+    };
+
+    // 无实参方法调用
+    如果(n.type == AST_METHODCALL){
+        创建 ASTNode:o3;
+        o3 = n.obj;
+        设 rk3 = ir下降接收者(-1, o3);
+        设 mt3 = ir下降方法符号法(rk3, n.method_name);
+        如果(mt3 == 空){
+            g_irl_reason = "方法「" + n.method_name + "」不在 IR 白名单里";
+            返回值 -1;
+        };
+        设 sym3 = mt3[0];
+        设 na3 = 0;
+        如果(n.args != 空){ na3 = n.args.长度(); };
+        设 vd3 = f.新虚拟寄存器();
+        设 slots3 = [];
+        设 nc3 = na3 + 1;
+        设 si3 = 0;
+        假如(si3 < nc3){
+            slots3.添加(f.新虚拟寄存器());
+            si3 = si3 + 1;
+        };
+        设 vrv = ir下降表达式(sf, f, blk, o3, d + 1);
+        如果(vrv < 0){ g_irl_reason = "下降方法接收者失败"; 返回值 -1; };
+        irl拷(f, blk, slots3[0], vrv);
+        设 avs3 = [];
+        设 aj4 = 0;
+        假如(aj4 < na3){
+            创建 ASTNode:arg9;
+            arg9 = n.args.获取(aj4);
+            设 av3 = ir下降表达式(sf, f, blk, arg9, d + 1);
+            如果(av3 < 0){ g_irl_reason = "下降方法实参失败"; 返回值 -1; };
+            如果(irl表达式已是对象(sf, arg9) == 0){
+                av3 = irl装箱(f, blk, av3);
+            };
+            avs3.添加(av3);
+            irl拷(f, blk, slots3[aj4 + 1], av3);
+            aj4 = aj4 + 1;
+        };
+        ir发调用源(f, blk, vd3, slots3[0], sym3, nc3, IRCC_EXTERN);
+        如果(mt3[2] == 1){
+            返回值 irl拆箱(f, blk, vd3);
+        };
+        返回值 vd3;
+    };
+
+    // 无实参的直接调用
+    如果(n.type == AST_CALL){
+        设 cn2 = n.callee;
+        如果(cn2 == 空 || cn2.type != AST_VAR){
+            g_irl_reason = "调用目标不是简单名字(AST_CALL.callee)";
+            返回值 -1;
+        };
+        设 na1 = 0;
+        如果(n.args != 空){ na1 = n.args.长度(); };
+        设 avs = [];
+        设 aj1 = 0;
+        假如(aj1 < na1){
+            设 av = ir下降表达式(sf, f, blk, n.args.获取(aj1), d + 1);
+            如果(av < 0){ g_irl_reason = "下降实参失败"; 返回值 -1; };
+            avs.添加(av);
+            aj1 = aj1 + 1;
+        };
+        返回值 ir下降调用N(f, blk, cn2.sval, avs, n.args);
+    };
+
+    g_irl_reason = "不支持的表达式节点 type=" + n.type;
+    返回值 -1;
+};
+
+声明 ir下降函数(sf, body, fname){
+    // 必须显式定型：sf 是无类型的函数参数，直接 sf.locals.获取(i).name
+    创建 SemFunc:sfx;
+    sfx = sf;
+    g_irl_reason = "";
+    g_irl_cur_sf = sfx;   // 记录当前函数，供方法接收者类型回退
+    g_irl_cur_fname = fname;
+    设 sn_irl = irl反查函数名(sfx);
+    如果(sn_irl != 空){ g_irl_cur_fname = sn_irl; };
+    如果(ir下降可(sfx, body) == 0){ 返回值 空; };
+    irl清映射();
+
+    创建 ASTNode:b;
+    b = body;
+    设 m = 创建 IrModule();
+    设 f = m.建函数(fname);
+    设 b0 = f.建块();
+
+    // 序言：先给每个参数占住 v0..v(n-1)（IR 把它们映射到 rcx/rdx/r8/r9）
+    设 是方法 = 0;
+    如果(sfx.owner_cls != 空){ 是方法 = 1; };
+    f.入口参数数 = sfx.nparams + 是方法;
+	如果(是方法 == 1){ f.新虚拟寄存器(); };
+    设 pv = [];
+    设 pi = 0;
+    假如(pi < sfx.nparams){
+        创建 SemLocal:pl;
+        pl = sfx.locals.获取(pi);
+        设 vp = f.新虚拟寄存器();
+        pv.添加(vp);
+        irl登记(pl.name, vp);
+        pi = pi + 1;
+    };
+    // 修完出口装箱后变成 ""。
+    设 qi = 0;
+    假如(qi < sfx.nparams){
+        创建 SemLocal:pl3;
+        pl3 = sfx.locals.获取(qi);
+        设 vp2 = pv.获取(qi);
+        irl登记(pl3.name, vp2);
+        qi = qi + 1;
+    };
+
+    // 函数体：以"当前块游标"驱动，分支会改游标
+    g_irl_cur = b0;
+    g_irl_term = 0;
+    g_irl_dead = 0;
+    如果(ir下降语句表(sfx, f, b, 0) == 0){ 返回值 空; };
+
+    如果(g_irl_dead == 0 && g_irl_term == 0){
+        g_irl_reason = "有路径没有返回值(函数会落空)";
+        返回值 空;
+    };
+
+    设 errs = f.校验();
+    如果(errs.长度() > 0){
+        g_irl_reason = "IR 校验失败: " + errs[0];
+        返回值 空;
+    };
+    返回值 m;
+};
+
+// 下降一个语句表（块体）到"当前块"
+声明 ir下降语句表(sf, f, body, d){
+    创建 ASTNode:b;
+    b = body;
+    如果(b == 空){ 返回值 1; };
+    如果(b.children == 空){ 返回值 1; };
+    如果(d > IRL_深度上限){ g_irl_reason = "语句嵌套过深"; 返回值 0; };
+    设 n = b.children.长度();
+    设 i = 0;
+    假如(i < n){
+        创建 ASTNode:s;
+        s = b.children.获取(i);
+        如果(ir下降语句(sf, f, s, d + 1) == 0){ 返回值 0; };
+        i = i + 1;
+    };
+    返回值 1;
+};
+
+// 下降单条语句
+声明 ir下降语句(sf, f, s, d){
+    创建 ASTNode:n;
+    n = s;
+    如果(n == 空){ g_irl_reason = "空语句"; 返回值 0; };
+    如果(d > IRL_深度上限){ g_irl_reason = "语句嵌套过深"; 返回值 0; };
+    如果(g_irl_dead == 1){
+        g_irl_reason = "不可达语句(v3 不支持死代码)";
+        返回值 0;
+    };
+
+    如果(n.type == AST_VARDECL){
+        创建 ASTNode:init;
+        init = n.var_inits.获取(0);
+        设 v = ir下降表达式(sf, f, g_irl_cur, init, d + 1);
+        如果(v < 0){ g_irl_reason = "下降初值失败"; 返回值 0; };
+        irl登记(n.var_names.获取(0), v);
+        返回值 1;
+    };
+
+    如果(n.type == AST_ASSIGN){
+        设 lhs = n.lhs;
+        设 v = ir下降表达式(sf, f, g_irl_cur, n.rhs, d + 1);
+        如果(v < 0){ g_irl_reason = "下降右值失败"; 返回值 0; };
+        创建 SemNode:lsn2;
+        lsn2 = lhs.sem;
+        如果(lsn2 != 空 && lsn2.kind == SN_GLOBAL){
+            如果(irl写全局(f, g_irl_cur, lsn2.offset, v) == 0){ 返回值 1; };
+        };
+        irl登记(lhs.sval, v);
+        返回值 1;
+    };
+
+    如果(n.type == AST_RETURN){
+        设 v = ir下降表达式(sf, f, g_irl_cur, n.ret_value, d + 1);
+        如果(v < 0){ g_irl_reason = "下降返回值失败"; 返回值 0; };
+        // 出口要按函数声明的返回类型决定是否装箱。
+        创建 SemFunc:sfr;
+        sfr = sf;
+        // 缺陷 E：先看值的种类，再看声明类型。
+        设 已是对象 = irl表达式已是对象(sf, n.ret_value);
+        如果(已是对象 == 0){
+            如果(sfr != 空 && sfr.ret_type_kind != 1){
+                v = irl装箱(f, g_irl_cur, v);
+            };
+        };
+        ir发返回(f, g_irl_cur, v);
+        g_irl_term = 1;
+        返回值 1;
+    };
+
+    如果(n.type == AST_IF){ 返回值 ir下降如果(sf, f, n, d); };
+    如果(n.type == AST_LOOP){ 返回值 ir下降循环(sf, f, n, d); };
+
+    如果(n.type == AST_EXPRSTMT){
+        设 op3 = n.operand;
+        如果(op3 == 空 || op3.type != AST_CALL){
+            g_irl_reason = "表达式语句只支持直接调用";
+            返回值 0;
+        };
+        设 cn4 = op3.callee;
+        如果(cn4 == 空 || cn4.type != AST_VAR){
+            g_irl_reason = "调用目标不是简单名字(AST_CALL.callee)";
+            返回值 0;
+        };
+        设 na3 = 0;
+        如果(op3.args != 空){ na3 = op3.args.长度(); };
+        设 avs2 = [];
+        设 aj3 = 0;
+        假如(aj3 < na3){
+            设 av2 = ir下降表达式(sf, f, g_irl_cur, op3.args.获取(aj3), d + 1);
+            如果(av2 < 0){ g_irl_reason = "下降实参失败"; 返回值 0; };
+            avs2.添加(av2);
+            aj3 = aj3 + 1;
+        };
+        设 vv = ir下降调用N(f, g_irl_cur, cn4.sval, avs2, op3.args);
+        如果(vv < 0){ g_irl_reason = "下降表达式语句调用失败"; 返回值 0; };
+        返回值 1;
+    };
+
+    g_irl_reason = "不支持的语句节点 type=" + n.type;
+    返回值 0;
+};
+
+// 收集一个语句表里被赋值的变量名（含嵌套分支/循环）
+声明 irl加入(lst, name){
+    设 i = 0;
+    假如(i < lst.长度()){
+        如果(lst[i] == name){ 返回值 0; };
+        i = i + 1;
+    };
+    lst.添加(name);
+    返回值 0;
+};
+声明 irl在表(lst, name){
+    设 i = 0;
+    假如(i < lst.长度()){
+        如果(lst[i] == name){ 返回值 1; };
+        i = i + 1;
+    };
+    返回值 0;
+};
+声明 ir下降收赋值(body, out){
+    创建 ASTNode:b;
+    b = body;
+    如果(b == 空 || b.children == 空){ 返回值 0; };
+    设 n = b.children.长度();
+    设 i = 0;
+    假如(i < n){
+        创建 ASTNode:s;
+        s = b.children.获取(i);
+        如果(s != 空){
+            如果(s.type == AST_ASSIGN){
+                创建 ASTNode:lh;
+                lh = s.lhs;
+                如果(lh != 空){ irl加入(out, lh.sval); };
+            };
+            如果(s.type == AST_IF){
+                ir下降收赋值(s.then_block, out);
+                创建 ASTNode:e2;
+                e2 = s.else_block;
+                如果(e2 != 空){ ir下降收赋值(e2, out); };
+            };
+            如果(s.type == AST_LOOP){ ir下降收赋值(s.loop_body, out); };
+        };
+        i = i + 1;
+    };
+    返回值 0;
+};
+
+// 下降 `循环(条件){ 循环体 }`
+//     exit : 后续语句
+// ⭐ phi 的必要性：head 有两条入边（pre 与 body 的回边）。
+声明 ir下降循环(sf, f, n, d){
+    创建 ASTNode:cond;
+    cond = n.loop_cond;
+    创建 ASTNode:body;
+    body = n.loop_body;
+
+    设 b_head = f.建块();
+    设 b_body = f.建块();
+    设 b_exit = f.建块();
+
+    设 赋值名 = [];
+    ir下降收赋值(body, 赋值名);
+
+    设 新名 = [];
+    设 新值 = [];
+    设 i = 0;
+    假如(i < g_irl_names.长度()){
+        设 nm = g_irl_names[i];
+        设 v = g_irl_vregs[i];
+        如果(irl在表(赋值名, nm) == 1){
+            设 vp = f.新虚拟寄存器();
+            irl拷(f, g_irl_cur, vp, v);
+            新名.添加(nm);
+            新值.添加(vp);
+        } 否则 {
+            新名.添加(nm);
+            新值.添加(v);
+        };
+        i = i + 1;
+    };
+    ir发跳转(f, g_irl_cur, "jmp", IR_NONE, b_head);
+
+    irl装表(新名, 新值);
+    g_irl_cur = b_head;
+    g_irl_term = 0;
+    如果(ir下降条件(sf, f, b_head, cond, b_body, d + 1) == 空){
+        g_irl_reason = "下降循环条件失败: " + g_irl_reason;
+        返回值 0;
+    };
+    ir发跳转(f, b_head, "jmp", IR_NONE, b_exit);
+
+    g_irl_cur = b_body;
+    g_irl_term = 0;
+    如果(ir下降语句表(sf, f, body, d + 1) == 0){ 返回值 0; };
+    如果(g_irl_term == 0){
+        设 j = 0;
+        假如(j < g_irl_names.长度()){
+            设 nm2 = g_irl_names[j];
+            设 v2 = g_irl_vregs[j];
+            设 vp2 = irl查表(新名, 新值, nm2);
+            如果(vp2 >= 0 && v2 != vp2){ irl拷(f, g_irl_cur, vp2, v2); };
+            j = j + 1;
+        };
+        ir发跳转(f, g_irl_cur, "jmp", IR_NONE, b_head);
+    };
+
+    irl装表(新名, 新值);
+    g_irl_cur = b_exit;
+    g_irl_term = 0;
+    返回值 1;
+};
+
+// 下降 如果/又如果/否则 → 多块 CFG
+// cur   : <条件求值> ; jnz/jz → b_then ; jmp → b_else | b_end
+// b_then: <then 语句> ; jmp → b_end（若 then 没落空）
+// b_else: <else 语句> ; jmp → b_end（若 else 没落空）
+// b_end : 后续语句
+声明 ir下降如果(sf, f, n, d){
+    创建 ASTNode:cond;
+    cond = n.cond;
+    创建 ASTNode:tb;
+    tb = n.then_block;
+    创建 ASTNode:eb;
+    eb = n.else_block;
+    设 有else = 0;
+    如果(eb != 空){ 有else = 1; };
+
+    设 b_then = f.建块();
+    // 缺少 else 时，b_else 保存假分支的合并拷贝。
+    设 b_else = f.建块();
+    设 b_end = -1;
+
+    // 条件为真 → b_then
+    如果(ir下降条件(sf, f, g_irl_cur, cond, b_then, d + 1) == 空){
+        g_irl_reason = "下降条件失败: " + g_irl_reason;
+        返回值 0;
+    };
+    ir发跳转(f, g_irl_cur, "jmp", IR_NONE, b_else);
+
+    // 进入分支前先给映射拍快照
+    设 名0 = irl快照名();
+    设 值0 = irl快照值();
+
+    // then 分支
+    g_irl_cur = b_then;
+    g_irl_term = 0;
+    如果(ir下降语句表(sf, f, tb, d + 1) == 0){ 返回值 0; };
+    设 then落空 = 0;
+    如果(g_irl_term == 0){ then落空 = 1; };
+    // 合并拷贝和跳转指令写入出口块。
+    设 出T = g_irl_cur;
+    设 名T = irl快照名();
+    设 值T = irl快照值();
+
+    // 缺少 else 时，b_else 保存假分支的合并拷贝。
+    irl装表(名0, 值0);
+    g_irl_cur = b_else;
+    g_irl_term = 0;
+    如果(ir下降语句表(sf, f, eb, d + 1) == 0){ 返回值 0; };
+    设 else落空 = 0;
+    如果(g_irl_term == 0){ else落空 = 1; };
+    设 出E = g_irl_cur;
+    名E = irl快照名();
+    值E = irl快照值();
+
+    如果(then落空 == 1 || else落空 == 1){
+        b_end = f.建块();
+    };
+
+    // 汇合点：给"两条可达路径 vreg 不同"的名字造合并 vreg
+    如果(b_end >= 0){
+        设 合并名 = [];
+        设 合并值 = [];
+        设 i = 0;
+        假如(i < 名0.长度()){
+            设 nm = 名0[i];
+            设 v0 = 值0[i];
+            设 vT = irl查表(名T, 值T, nm);
+            设 vE = irl查表(名E, 值E, nm);
+            如果(vT < 0){ vT = v0; };
+            如果(vE < 0){ vE = v0; };
+            // 仅合并到达汇合点的路径。
+            如果(then落空 == 0){ vE = vT; };
+            如果(else落空 == 0){ vT = vE; };
+            如果(vT == vE){
+                合并名.添加(nm);
+                合并值.添加(vT);
+            } 否则 {
+                设 vd = f.新虚拟寄存器();
+                如果(then落空 == 1){ irl拷(f, 出T, vd, vT); };
+                如果(else落空 == 1){ irl拷(f, 出E, vd, vE); };
+                合并名.添加(nm);
+                合并值.添加(vd);
+            };
+            i = i + 1;
+        };
+        设 j = 0;
+        假如(j < 名T.长度()){
+            设 nm2 = 名T[j];
+            如果(irl查表(名0, 值0, nm2) < 0){
+                g_irl_reason = "变量 " + nm2 + " 只在 then 分支里声明，无法在汇合点合并";
+                返回值 0;
+            };
+            j = j + 1;
+        };
+        设 k = 0;
+        假如(k < 名E.长度()){
+            设 nm3 = 名E[k];
+            如果(irl查表(名0, 值0, nm3) < 0){
+                g_irl_reason = "变量 " + nm3 + " 只在 else 分支里声明，无法在汇合点合并";
+                返回值 0;
+            };
+            k = k + 1;
+        };
+        irl装表(合并名, 合并值);
+    };
+
+    如果(then落空 == 1){ ir发跳转(f, 出T, "jmp", IR_NONE, b_end); };
+    如果(else落空 == 1){
+        ir发跳转(f, 出E, "jmp", IR_NONE, b_end);
+    };
+
+    如果(b_end < 0){
+        g_irl_dead = 1;
+        g_irl_term = 1;
+        返回值 1;
+    };
+    g_irl_cur = b_end;
+    g_irl_term = 0;
+    返回值 1;
+};
+
+// 阻塞画像：平行遍历器，收集"全部"阻塞理由（只读，不改任何既有逻辑）
+// 动机：判定器是短路的，只能报第一个卡点，于是无法回答
+设 g_irl_profile = "";
+
+声明 irl画像记(why){
+    如果(why == ""){ 返回值 0; };
+    如果(g_irl_profile.包含(why)){ 返回值 0; };
+    如果(g_irl_profile != ""){ g_irl_profile = g_irl_profile + " | "; };
+    g_irl_profile = g_irl_profile + why;
+    返回值 0;
+};
+
+声明 irl画像表达式可(sf, e, d){
+    创建 ASTNode:n;
+    n = e;
+    如果(n == 空){ 返回值 0; };
+    如果(d > IRL_深度上限){ irl画像记("表达式嵌套过深"); 返回值 0; };
+    如果(n.type == AST_LITERAL){
+        如果(n.op != LIT_INT){ irl画像记("非整数字面量(op=" + n.op + ")"); 返回值 0; };
+        返回值 1;
+    };
+    如果(n.type == AST_VAR){
+        创建 SemNode:sn;
+        sn = n.sem;
+        如果(sn == 空){ irl画像记("变量 " + n.sval + " 无语义绑定"); 返回值 0; };
+        如果(sn.kind == SN_GLOBAL){
+            如果(irl是整数全局(n.sval) == 0){
+                irl画像记("全局变量 " + n.sval + " 不在整数全局白名单里");
+                返回值 0;
+            };
+            返回值 1;
+        };
+        如果(sn.kind != SN_LOCAL){
+            irl画像记("变量 " + n.sval + " 不是局部绑定(kind=" + sn.kind + ")");
+            返回值 0;
+        };
+        如果(ir下降变量形态(sf, n.sval) < 0){
+            irl画像记("变量 " + n.sval + " 不可下降为裸整数/装箱局部");
+            返回值 0;
+        };
+        返回值 1;
+    };
+    如果(n.type == AST_BINARY){
+        // 不经过 ir下降双目名，所以只有非比较才算"运算符无 IR 指令"。
+        如果(ir下降是比较(n.op) == 0){
+            设 走运行时p = 0;
+            如果(irl表达式已是对象(sf, n.lhs) == 1){ 走运行时p = 1; };
+            如果(irl表达式已是对象(sf, n.rhs) == 1){ 走运行时p = 1; };
+            如果(走运行时p == 1){
+                如果(irl双目运行时名(n.op) == 空){
+                    irl画像记("对象双目运算没有运行时函数(op=" + n.op + ")");
+                };
+            } 否则 {
+                如果(ir下降双目名(n.op) == 空){
+                    irl画像记("运算符 op=" + n.op + " 无对应 IR 指令");
+                };
+            };
+        };
+        如果(n.op == TOK_SHL || n.op == TOK_SHR){
+            创建 ASTNode:rr;
+            rr = n.rhs;
+            如果(rr == 空 || rr.type != AST_LITERAL || rr.op != LIT_INT){
+                irl画像记("移位量必须是整数字面量");
+            };
+        } 否则 {
+            irl画像表达式可(sf, n.rhs, d + 1);
+        };
+        irl画像表达式可(sf, n.lhs, d + 1);
+        返回值 0;
+    };
+    如果(n.type == AST_METHODCALL){
+        设 mo = n.obj;
+        设 mrk = ir下降接收者(-1, mo);
+        设 mmt = ir下降方法符号法(mrk, n.method_name);
+        如果(mmt == 空){
+            irl画像记("方法「" + n.method_name + "」不在 IR 白名单(接收者 tk=" + mrk + ")");
+            返回值 0;
+        };
+        设 mna = 0;
+        如果(n.args != 空){ mna = n.args.长度(); };
+        如果(mna != mmt[1]){
+            irl画像记("方法「" + n.method_name + "」实参个数不符(" + mna + "!=" + mmt[1] + ")");
+        };
+        设 mai = 0;
+        假如(mai < mna){
+            irl画像表达式可(sf, n.args.获取(mai), d + 1);
+            mai = mai + 1;
+        };
+        irl画像表达式可(sf, mo, d + 1);
+        返回值 0;
+    };
+
+    如果(n.type == AST_CALL){
+        如果(IRL_关闭调用 == 1){
+            irl画像记("调用支持已临时关闭(CALL-GATE)");
+            返回值 0;
+        };
+        如果(n.args != 空 && n.args.长度() > 0){
+            irl画像记("调用带实参");
+            返回值 0;
+        };
+        设 cn = n.callee;
+        如果(cn == 空 || cn.type != AST_VAR){
+            irl画像记("调用目标不是简单名字");
+            返回值 0;
+        };
+        如果(ir下降调用可(cn.sval) == 0){
+            irl画像记("调用目标 " + cn.sval + " 不可解析");
+        };
+        返回值 0;
+    };
+    irl画像记("不支持的表达式节点 type=" + n.type);
+    返回值 0;
+};
+
+// 语句画像
+声明 irl画像语句可(sf, s, d){
+    创建 ASTNode:n;
+    n = s;
+    如果(n == 空){ 返回值 0; };
+    如果(d > IRL_深度上限){ irl画像记("语句嵌套过深"); 返回值 0; };
+    如果(n.type == AST_VARDECL){
+        如果(n.var_names == 空 || n.var_names.长度() != 1){
+            irl画像记("声明一次只能一个变量"); 返回值 0;
+        };
+        如果(n.var_inits == 空 || n.var_inits.长度() != 1){
+            irl画像记("变量声明初值个数不为 1"); 返回值 0;
+        };
+        设 vn = n.var_names.获取(0);
+        如果(ir下降变量形态(sf, vn) < 0){
+            irl画像记("声明的局部 " + vn + " 不是裸整数局部/装箱局部");
+        };
+        irl画像表达式可(sf, n.var_inits.获取(0), d + 1);
+        返回值 0;
+    };
+    如果(n.type == AST_ASSIGN){
+        设 lhs = n.lhs;
+        如果(lhs == 空 || lhs.type != AST_VAR){
+            irl画像记("赋值左值不是简单变量"); 返回值 0;
+        };
+        创建 SemNode:lsn;
+        lsn = lhs.sem;
+        如果(lsn == 空){
+            irl画像记("赋值左值无语义绑定"); 返回值 0;
+        };
+        如果(lsn.kind == SN_GLOBAL){
+            如果(irl是整数全局(lhs.sval) == 0){
+                irl画像记("全局变量 " + lhs.sval + " 不在整数全局白名单里");
+            };
+        } 否则 {
+            如果(ir下降变量形态(sf, lhs.sval) < 0){
+                irl画像记("赋值目标 " + lhs.sval + " 不可下降为裸整数/装箱局部");
+            };
+        };
+        irl画像表达式可(sf, n.rhs, d + 1);
+        返回值 0;
+    };
+    如果(n.type == AST_RETURN){
+        如果(n.ret_value == 空){ irl画像记("返回语句没有返回值"); 返回值 0; };
+        irl画像表达式可(sf, n.ret_value, d + 1);
+        返回值 0;
+    };
+    如果(n.type == AST_IF){
+        irl画像表达式可(sf, n.cond, d + 1);
+        如果(n.then_block != 空 && n.then_block.children != 空){ 设 ti=0; 假如(ti < n.then_block.children.长度()){ irl画像语句可(sf, n.then_block.children.获取(ti), d + 1); ti = ti + 1; }; };
+        如果(n.else_block != 空 && n.else_block.children != 空){ 设 ei=0; 假如(ei < n.else_block.children.长度()){ irl画像语句可(sf, n.else_block.children.获取(ei), d + 1); ei = ei + 1; }; };
+        返回值 0;
+    };
+    如果(n.type == AST_LOOP){
+        如果(n.loop_kind != LOOP_COND){
+            irl画像记("只支持 循环(条件){...}(重复/C风格/foreach/无限走文本后端; loop_kind=" + n.loop_kind + ")");
+        };
+        如果(n.loop_cond != 空){ irl画像表达式可(sf, n.loop_cond, d + 1); };
+        如果(n.loop_body != 空 && n.loop_body.children != 空){ 设 li=0; 假如(li < n.loop_body.children.长度()){ irl画像语句可(sf, n.loop_body.children.获取(li), d + 1); li = li + 1; }; };
+        返回值 0;
+    };
+    // 表达式语句（调用当语句）
+    如果(n.type == AST_EXPRSTMT){
+        如果(IRL_关闭调用 == 1){
+            irl画像记("调用支持已临时关闭(CALL-GATE)");
+            返回值 0;
+        };
+        设 op2 = n.operand;
+        如果(op2 == 空 || op2.type != AST_CALL){
+            irl画像记("表达式语句只支持直接调用(type=" + op2.type + ")");
+            返回值 0;
+        };
+        如果(op2.args != 空 && op2.args.长度() > 0){
+            irl画像记("调用带实参");
+            返回值 0;
+        };
+        设 cn3 = op2.callee;
+        如果(cn3 == 空 || cn3.type != AST_VAR){
+            irl画像记("调用目标不是简单名字");
+            返回值 0;
+        };
+        如果(ir下降调用可(cn3.sval) == 0){
+            irl画像记("调用目标 " + cn3.sval + " 不可解析");
+        };
+        返回值 0;
+    };
+    irl画像记("不支持的语句节点 type=" + n.type);
+    返回值 0;
+};
+
+// 入口：返回"用 | 分隔的全部理由"
+声明 irl画像(sf, body){
+    创建 SemFunc:sfp;
+    sfp = sf;
+    g_irl_profile = "";
+    如果(sfp == 空 || body == 空){ 返回值 ""; };
+    创建 ASTNode:b0;
+    b0 = body;
+    如果(b0 != 空 && b0.children != 空){
+        设 i = 0;
+        假如(i < b0.children.长度()){
+            irl画像语句可(sfp, b0.children.获取(i), 1);
+            i = i + 1;
+        };
+    };
+    返回值 g_irl_profile;
+};

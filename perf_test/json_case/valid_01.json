@@ -1,0 +1,16 @@
+{
+  "name": "atlanage",
+  "version": "1.0",
+  "released": true,
+  "stars": 0,
+  "tags": ["中文", "编译器", "自举", "x86-64"],
+  "author": {"name": "作者", "email": "a@b.c"},
+  "nested": {"a": {"b": {"c": {"d": [1, 2, 3, {"deep": true}]}}}},
+  "numbers": [0, -1, 42, 3.14, -0.5, 1e3, 2.5e-2],
+  "strings": ["", "a", "含中文", "esc: \" \\ / \n \t", "unicode: \u4e2d\u6587"],
+  "bools": [true, false, null],
+  "empty_obj": {},
+  "empty_arr": [],
+  "long_arr": [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20],
+  "mixed": [{"k": "v"}, [1, [2, [3, [4]]]], "s", 9, true, null]
+}

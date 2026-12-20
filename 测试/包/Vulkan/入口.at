@@ -1,15 +1,4 @@
 // Vulkan 支持包入口
-// 包名 Vulkan: 引用.包导入("Vulkan") 后使用 Vulkan.xxx
-// 后端: vulkan-1.dll 动态加载; u64 句柄模型(实例/设备=裸整数); 结构体在语言层构建
-// 能力(方案 12 参 FFI thunk / 原始返回值(结果写回参数块) / 结构体构建工具
-// 引用.包导入("Vulkan");
-// Vulkan.载入();
-// 设 实例 = Vulkan.创建实例("我的应用");
-// 设 设备数 = Vulkan.物理设备数量(实例);
-// 打印(Vulkan.物理设备名称(实例, 0));
-// Vulkan.销毁实例(实例);
-// 底层直通: 直接使用 VK.调用 / VK.调用原始 / VK.调用地址 / VK.加载函数 等 modcall
-// (实例级/设备级入口务必用 VK.加载函数(句柄, 名称) 解析, 再 VK.调用地址 调用)
 
 // VK 常量
 设 VK_SUCCESS = 0;
@@ -17,7 +6,6 @@
 设 VK_结构_应用信息 = 0;
 设 VK_结构_实例创建信息 = 1;
 
-// 包内全局: 最近一次 Vulkan 调用的 VkResult
 设 错误码 存在;
 
 // 加载与版本
@@ -30,7 +18,7 @@
     返回值 VK.版本();
 };
 
-// 结构体构建工具(方案 结构(大小) = 分配 + 清零
+// 结构体构建工具: 结构(大小) = 分配 + 清零
 声明 结构(大小){
     设 p = 内存.分配(大小);
     VK.内存.清零(p, 大小);
@@ -54,7 +42,7 @@
 
 // VkApplicationInfo 构建
 // 布局: sType@0(4) pNext@8(8) pApplicationName@16(8) applicationVersion@24(4)
-// pEngineName@32(8) engineVersion@40(4) apiVersion@44(4) 总 48
+//       pEngineName@32(8) engineVersion@40(4) apiVersion@44(4) 总 48
 声明 应用信息(应用名){
     设 ai = 结构(48);
     写(ai, 0, VK_结构_应用信息, 4);
@@ -71,7 +59,7 @@
 
 // VkInstanceCreateInfo 构建
 // 布局: sType@0 pNext@8 flags@16 pApplicationInfo@24 enabledLayerCount@32
-// ppEnabledLayerNames@40 enabledExtensionCount@48 ppEnabledExtensionNames@56 总 64
+//       ppEnabledLayerNames@40 enabledExtensionCount@48 ppEnabledExtensionNames@56 总 64
 声明 实例创建信息(应用信息指针){
     设 ci = 结构(64);
     写(ci, 0, VK_结构_实例创建信息, 4);
@@ -95,7 +83,6 @@
     返回值 实例;
 };
 声明 销毁实例(实例){
-    // 实例级入口必须用 GIPA(实例, 名称) 解析(全局 GIPA(NULL) 对实例级命令返回 0)
     设 fn = VK.加载函数(实例, "vkDestroyInstance");
     设 r = VK.调用地址(fn, 实例, 0);
     错误码 = r;

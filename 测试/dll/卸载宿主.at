@@ -1,4 +1,4 @@
-// Phase 4 宿主：AT EXE 加载 / 调用 / 卸载 / 再加载 AT DLL。
+// 宿主：AT EXE 加载 / 调用 / 卸载 / 再加载 AT DLL。
 声明 主机(){
     设 库 = 系统.加载库("atlcycle.dll");
     如果(库 == 0){ 错误打印("host load1 fail"); 返回值 1; };

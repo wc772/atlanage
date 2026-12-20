@@ -1,0 +1,206 @@
+导入.文件(./atl_atm_gpu.at);
+设 atm_mode = 0;
+设 atm_cores = 0;
+设 atm_load = 0;
+设 atm_available = 1;
+设 atm_physical = 0;
+设 atm_total_mb = 0;
+设 atm_free_mb = 0;
+设 atm_isa = "";
+设 atm_arch = 0;
+设 atm_prev_busy = 0;
+设 atm_prev_total = 0;
+设 atm_prev_tick = 0;
+设 atm_busy_pct = 0;
+设 atm_compile_share=0;
+设 atm_main_overlap=0;
+设 atm_compile_target=0;
+
+声明 atm_positive(text, limit){
+设 i = 0;
+设 v = 0;
+假如(i < text.长度()){
+设 b = text.字节(i);
+如果(b < 48 || b > 57){ 报错("ATM 参数必须是正整数: " + text); 返回值 0; };
+v = v * 10 + b - 48;
+如果(v > limit){ 报错("ATM 参数超过上限 " + limit); 返回值 0; };
+i++;
+};
+如果(v == 0){ 报错("ATM 参数不能为零或空"); };
+返回值 v;
+};
+声明 atm_cpu(text){
+设 parts = text.分割(",");
+如果(parts.个数() < 1 || parts.个数() > 2 || text.以结束(",") || text.以开始(",") || text.包含(",,")){
+报错("ATM CPU 参数格式: 核心数[,负载]"); 返回值 0;
+};
+atm_cores = atm_positive(parts[0], 64);
+如果(parts.个数() == 2){ atm_load = atm_positive(parts[1], 100); };
+返回值 1;
+};
+声明 atm_config(raw){
+设 spec = raw.替换(" ", "");
+设 mode = 1;
+设 prefix = 3;
+如果(spec.以开始("ATM+")){ mode = 2; prefix = 4; };
+如果(atm_mode != 0 && atm_mode != mode){ 报错("ATM 和 ATM+ 不能同时启用"); 返回值 0; };
+atm_mode = mode;
+atm_cores = 0;
+atm_load = 0;
+atm_gpu_load = 0;
+如果(spec.长度() == prefix){ 返回值 1; };
+设 tail = spec.子字符串(prefix, spec.长度());
+如果(mode == 1){
+如果(!((tail.以开始("<") && tail.以结束(">")) || (tail.以开始("(") && tail.以结束(")")))){
+报错("ATM 参数需要括号"); 返回值 0;
+};
+如果(tail.长度() == 2){ 返回值 1; };
+返回值 atm_cpu(tail.子字符串(1, tail.长度()-1));
+};
+如果(tail.以开始(":")){
+tail = tail.子字符串(1, tail.长度());
+如果(tail=="" || !tail.以结束(")") || tail.包含(":") || tail.包含(";")){
+报错("ATM+ 命令行参数格式: c(核心数[,负载]) g(负载)"); 返回值 0;
+};
+设 groups_cli=tail.替换(")g",");g").替换(")G",");G").替换(")c",");c").替换(")C",");C").分割(";");
+设 k=0;
+假如(k<groups_cli.个数()){
+设 segment=groups_cli[k];
+如果(segment.长度()<4 || segment.字节(1)!=40 || !segment.以结束(")") || segment.子字符串(2,segment.长度()-1).包含(")") || segment.子字符串(2,segment.长度()-1).包含("(")){
+报错("ATM+ 参数括号不匹配"); 返回值 0;
+};
+k++;
+};
+}
+又如果(tail.以开始("(") && tail.以结束(")")){ tail = tail.子字符串(1, tail.长度()-1); }
+否则{ 报错("ATM+ 参数需要 : 或括号"); 返回值 0; };
+如果(tail.以开始(";") || tail.以结束(";") || tail.包含(";;")){ 报错("ATM+ 参数组不能为空"); 返回值 0; };
+tail = tail.替换("C","c").替换("G","g").替换(")g",";g").替换(")c",";c").替换("(",":").替换(")","");
+如果(tail == ""){ 返回值 1; };
+设 groups = tail.分割(";");
+设 i = 0;
+假如(i < groups.个数()){
+设 item = groups[i];
+如果(item.以开始("c:") && atm_cores == 0){ atm_cpu(item.子字符串(2, item.长度())); }
+又如果(item.以开始("g:") && atm_gpu_load == 0){ atm_gpu_target(atm_positive(item.子字符串(2, item.长度()),100)); }
+否则{ 报错("ATM+ 参数重复或无效: " + item); 返回值 0; };
+i++;
+};
+返回值 1;
+};
+
+声明 atm_read_u(p,offset,n){
+设 result=0;
+假如(n>0){ n--; result=(result<<8)|内存.读字节(p,offset+n); };
+返回值 result;
+};
+声明 atm_count_cores(mask){
+// Win64 SYSTEM_LOGICAL_PROCESSOR_INFORMATION，每条记录 32 字节。
+设 buf=分配(65544);
+如果(buf==0){ 返回值 0; };
+原始写32(原始读64(buf,8),65536,65536);
+设 count=0;
+如果(系统.调用C(系统.获取函数("kernel32.dll","GetLogicalProcessorInformation"),"p,p->i32",buf,buf+65536)){
+设 bytes=atm_read_u(buf,65536,4),i=0;
+假如(i+32<=bytes && i<65536){
+如果(atm_read_u(buf,i+8,4)==0 && (atm_read_u(buf,i,8)&mask)!=0){ count++; };
+i=i+32;
+};
+};
+释放(buf);
+返回值 count;
+};
+声明 atm_sample(){
+设 p=分配(64);
+如果(p==0){ 返回值 1; };
+系统.调用C(系统.获取函数("kernel32.dll","GetNativeSystemInfo"),"p->i32",p);
+atm_available=atm_read_u(p,32,4);
+atm_arch=atm_read_u(p,0,2);
+如果(系统.调用C(系统.获取函数("kernel32.dll","GetProcessAffinityMask"),"p,p,p->i32",-1,p,p+8)){
+设 mask=atm_read_u(p,0,8);
+如果(atm_physical==0){ atm_physical=atm_count_cores(mask); };
+设 allowed=0;
+设 bit=0;
+假如(bit<64 && mask!=0){
+allowed=allowed+(mask&1);
+mask=mask>>1;
+bit++;
+};
+如果(allowed>0 && allowed<atm_available){ atm_available=allowed; };
+};
+设 feature=系统.获取函数("kernel32.dll","IsProcessorFeaturePresent");
+atm_isa="scalar";
+如果(系统.调用C(feature,"u32->i32",41)){ atm_isa="AVX512F"; }
+又如果(系统.调用C(feature,"u32->i32",40)){ atm_isa="AVX2"; }
+又如果(系统.调用C(feature,"u32->i32",39)){ atm_isa="AVX"; }
+又如果(系统.调用C(feature,"u32->i32",10)){ atm_isa="SSE2"; }
+又如果(系统.调用C(feature,"u32->i32",19)){ atm_isa="NEON"; };
+内存.写字节(p,0,64);
+内存.写字节(p,1,0);
+内存.写字节(p,2,0);
+内存.写字节(p,3,0);
+如果(系统.调用C(系统.获取函数("kernel32.dll","GlobalMemoryStatusEx"),"p->i32",p)){
+atm_total_mb=atm_read_u(p,8,8)/1048576;
+atm_free_mb=atm_read_u(p,16,8)/1048576;
+};
+设 tick=微秒时间();
+如果((atm_prev_total==0 || tick-atm_prev_tick>=32000) && 系统.调用C(系统.获取函数("kernel32.dll","GetSystemTimes"),"p,p,p->i32",p,p+8,p+16)){
+设 total=atm_read_u(p,8,8)+atm_read_u(p,16,8);
+设 busy=total-atm_read_u(p,0,8);
+如果(atm_prev_total>0 && total>atm_prev_total){
+设 sample=(busy-atm_prev_busy)*100/(total-atm_prev_total);
+如果(sample>=0 && sample<=100){ atm_busy_pct=(atm_busy_pct+sample)/2; };
+};
+atm_prev_total=total; atm_prev_busy=busy; atm_prev_tick=tick;
+};
+释放(p);
+如果(atm_available<1){ atm_available=1; };
+设 limit=atm_available;
+如果(atm_cores>0 && atm_cores<limit){ limit=atm_cores; };
+如果(limit>64){ limit=64; };
+如果(atm_compile_share>0 && limit>atm_compile_share){ limit=atm_compile_share; };
+如果(atm_load>0){
+设 target=(atm_available*atm_load+99)/100;
+如果(target<limit){ limit=target; };
+};
+如果(atm_busy_pct>80){ limit=limit*(110-atm_busy_pct)/30; };
+如果(atm_busy_pct>55 && atm_physical>0 && limit>atm_physical){ limit=atm_physical; };
+如果(atm_free_mb>0 && limit>atm_free_mb/64){ limit=atm_free_mb/64; };
+如果(limit<1){ limit=1; };
+返回值 limit;
+};
+声明 atm_process_capacity(){
+设 capacity=atm_sample();
+如果(atm_free_mb>0 && capacity>atm_free_mb/512){ capacity=atm_free_mb/512; };
+如果(capacity<1){ capacity=1; };
+返回值 capacity;
+};
+// Win64 自举编译器的首个参数槽。仅设定下一次惰性启动的上限，未产生任务时不建池。
+声明 atm_compiler_pool(count){
+汇编("extern atl_atm_prepare");
+汇编("mov rcx, [rbp - 8]");
+汇编("sub rsp, 32");
+汇编("call atl_atm_prepare");
+汇编("add rsp, 32");
+返回值 0;
+};
+// 子进程继承父作业的配额，CPU 上限只计算一次。
+声明 atm_compile_quota(){
+如果(atm_load==0 || atm_load==100 || atm_compile_target>0){ 返回值 1; };
+设 config=分配(8);
+如果(config==0){ 返回值 0; };
+设 job=系统.调用C(系统.获取函数("kernel32.dll","CreateJobObjectW"),"p,p->p",0,0);
+设 ok=0;
+如果(job!=0){
+原始写32(原始读64(config,8),0,5);
+原始写32(原始读64(config,8),4,atm_load*100);
+如果(系统.调用C(系统.获取函数("kernel32.dll","SetInformationJobObject"),"p,u32,p,u32->i32",job,15,config,8)){
+ok=系统.调用C(系统.获取函数("kernel32.dll","AssignProcessToJobObject"),"p,p->i32",job,-1);
+};
+系统.调用C(系统.获取函数("kernel32.dll","CloseHandle"),"p->i32",job);
+};
+释放(config);
+如果(ok){ atm_compile_target=atm_load; }
+否则{ 错误打印("[ATM] 无法为编译进程设置 CPU 配额"); };
+返回值 ok;
+};

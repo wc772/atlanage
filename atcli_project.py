@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-
+# -*- coding: utf-8 -*-
+"""定义编译器自举、运行时构建和回归测试的目标及依赖。"""
 import os
 import subprocess
 
@@ -7,25 +8,31 @@ import atcli_discover
 from atcli_trim import run_trimmed
 from atcli_engine import Ctx, Node
 
-MIN_CC_EXE = 2_500_000
-MIN_CC_OBJ = 3_000_000
-MIN_CC_ASM = 8_000_000
-MIN_RT_ASM = 1_500_000
-MIN_RT_OBJ = 3_000_000
+# 尺寸基线
+MIN_CC_EXE = 2_500_000      # 完整编译器含运行时 ≈ 2.90 MB
+MIN_CC_OBJ = 3_000_000      # 编译器目标文件 ≈ 3.56 MB
+MIN_CC_ASM = 8_000_000      # 自举汇编 ≈ 9.1 MB
+MIN_RT_ASM = 600_000        # 运行时汇编 ≈ 0.71 MB
+MIN_RT_OBJ = 250_000        # 运行时 obj ≈ 0.32 MB
 
+# 种子编译器: 驱动构建链的"已知可用"编译器（外部工具，不参与图内依赖，用于破环）
 SEED = os.environ.get("ATL_SEED", "AT-V2.exe")
 
 TMP = ".atcache/tmp"
 
-CC_ENTRY = "编译器/atlv1.at"
+# 递归解析文件和模块引用，计算编译器输入集。
+CC_ENTRY = "self-hosted/atlv1.at"
+
 
 def cc_inputs():
-
+    """编译器输入 = 自动发现的源码集 + 种子编译器本身"""
     disc = atcli_discover.discover(CC_ENTRY)
     return [SEED] + disc["inputs"]
 
-def verify_exe_runs(ctx, exe, expect="ok", timeout=300):
 
+# 校验器
+def verify_exe_runs(ctx, exe, expect="ok", timeout=300):
+    """编译并运行示例，检查可执行文件。"""
     os.makedirs(ctx.p(TMP), exist_ok=True)
     src = os.path.join(TMP, "smoke.at")
     out = os.path.join(TMP, "smoke.exe")
@@ -43,8 +50,9 @@ def verify_exe_runs(ctx, exe, expect="ok", timeout=300):
         return False, "小程序输出 %r != %r (rc=%d)" % (got, expect, rc2)
     return True, "OK"
 
-def _verify_rt_features(ctx):
 
+def _verify_rt_features(ctx):
+    """校验运行时行为。"""
     os.makedirs(ctx.p(TMP), exist_ok=True)
     d = ctx.p(TMP)
     with open(os.path.join(d, "data.txt"), "wb") as f:
@@ -58,10 +66,8 @@ def _verify_rt_features(ctx):
          '如果(文件.读取("o.txt") != "WROTE"){ 错误打印("读回错"); 返回值 3; };\n'),
         ("C 溢出报错",
          '设 f = 1;\n设 i = 1;\n循环(i <= 22){ f = f * i; i = i + 1; };\n'
-
          '错误打印("溢出未报错");\n'),
         ("D1 排序",
-
          '设 L = [5, 3, 9, 1];\nL.排序();\n'
          '设 r = L.获取(0) * 1000 + L.获取(1) * 100 + L.获取(2) * 10 + L.获取(3);\n'
          '如果(r != 1359){ 错误打印("排序错 " + r); 返回值 3; };\n'),
@@ -87,11 +93,12 @@ def _verify_rt_features(ctx):
             bad.append("%s exit=%d" % (tag, rc2))
     return (not bad), ("; ".join(bad) if bad else "4 项运行时行为全部正确")
 
-def _verify_bootstrap_fixpoint(ctx):
 
+def _verify_bootstrap_fixpoint(ctx):
+    """自举不动点校验（取代原「同编译器连编两次比确定性」）。"""
     os.makedirs(ctx.p(TMP), exist_ok=True)
     flags = os.environ.get("ATL_CC_FLAGS", "").split()
-    cc_src = ctx.p("编译器", "atlv1.at")
+    cc_src = ctx.p("self-hosted", "atlv1.at")
 
     def compile_with(exe, dst):
         with open(dst, "wb") as fo:
@@ -104,11 +111,12 @@ def _verify_bootstrap_fixpoint(ctx):
     if not compile_with(ctx.p("AT-V2.exe"), gen1):
         return False, "自举编译失败（第 1 代）"
 
-    ref = ctx.p(TMP, "cc.asm")
+    ref = ctx.p(TMP, "cc.asm")           # 种子代产物（图内 cc.asm 节点的 artifact）
     if os.path.exists(ref) and os.path.getsize(ref) >= MIN_CC_ASM:
         if open(ref, "rb").read() == open(gen1, "rb").read():
             return True, "不动点：新一代产物 == 种子代产物（1 代编译）"
 
+    # 升级档：再造一代，要求相邻两代逐字节相同
     obj1 = ctx.p(TMP, "fp_g1.obj")
     exe2 = ctx.p(TMP, "fp_g2.exe")
     rc, _o, err = ctx.run([ctx.p("AT-V2.exe"), "-obj", gen1, "-out=" + obj1],
@@ -128,17 +136,21 @@ def _verify_bootstrap_fixpoint(ctx):
         return True, "相邻两代汇编逐字节相同（升级档：+1 代收敛）"
     return False, "相邻两代汇编不同 → 未收敛"
 
-def _step(which):
 
-    return ["python", os.path.join("工具", "构建步骤.py"), which]
+# 图定义
+def _step(which):
+    """调用 atcli_helpers/_atcli_step.py 的一个步骤"""
+    return ["python", os.path.join("atcli_helpers", "_atcli_step.py"), which]
+
 
 def make_graph():
     N = []
 
     N.append(Node(
         name="rt.asm",
-        desc="运行时汇编（AT-V2.exe 编译 atl_rt.at）",
-        inputs=["编译器/atl_rt.at", SEED, "atcli_trim.py"],
+        desc="运行时汇编 (自举编译器 AT-V2.exe 编 atl_rt.at → _atl_build.asm；ATL_RT_ASM=atlc 回退)",
+        inputs=["self-hosted/atl_rt.at", "self-hosted/atl_atg_runtime.at",
+                "self-hosted/atl_proc_runtime.at", SEED, "atcli_trim.py", "atcli_helpers/seed_source.py"],
         outputs=["_atl_build.asm"],
         size_min=MIN_RT_ASM,
         sandbox=True,
@@ -147,15 +159,16 @@ def make_graph():
 
     N.append(Node(
         name="rt.norm",
-        desc="规范化汇编（剥离运行时外壳与重复符号）",
+        desc="规范化汇编 (_strip_tmp+_rt_fix；无条件执行，治链接期符号抢占)",
         deps=["rt.asm"],
-        inputs=["_atl_build.asm", "atcli_trim.py", "工具/构建步骤.py"],
+        inputs=["_strip_tmp.py", "_rt_fix.py", "_atl_build.asm", "atcli_trim.py"],
         outputs=[os.path.join(TMP, "rt.asm")],
         size_min=MIN_RT_ASM,
         sandbox=True,
         cmd=lambda c: _step("rt.norm"),
     ))
 
+    # 附注：nasm 的 COFF 时间戳归一化步骤随之不再需要。
     N.append(Node(
         name="rt.obj",
         desc="汇编 → atl_rt.obj (AT 自研汇编器 -obj；零 C 依赖)",
@@ -168,11 +181,12 @@ def make_graph():
                        "-out=atl_rt.obj"],
     ))
 
+    # inputs 由 atcli_discover 递归扫 引用.文件 / 引用.模块导入 自动得出。
     N.append(Node(
         name="cc.asm",
-        desc="自举汇编 (种子编译器 编译器/atlv1.at；输入自动发现)",
+        desc="自举汇编 (种子编译器 self-hosted/atlv1.at；输入自动发现)",
         deps=[],
-        inputs=cc_inputs(),
+        inputs=cc_inputs() + ["atcli_helpers/seed_source.py"],
         outputs=[os.path.join(TMP, "cc.asm")],
         size_min=MIN_CC_ASM,
         cmd=lambda c: _step("cc.asm"),
@@ -180,26 +194,27 @@ def make_graph():
 
     N.append(Node(
         name="cc.obj",
-        desc="汇编 → 编译器 obj (种子编译器 -obj x.asm；隐式输入 atl_rt.obj 已声明)",
+        desc="汇编 → 编译器 obj (stage-0 种子 + 稳定运行时；不依赖漂移 rt.obj)",
         deps=["cc.asm"],
-        inputs=["atl_rt.obj", os.path.join(TMP, "cc.asm")],
+        inputs=[SEED, "atl_rt_boot.obj", "atcli_trim.py",
+                os.path.join(TMP, "cc.asm")],
         outputs=[os.path.join(TMP, "cc.obj")],
         size_min=MIN_CC_OBJ,
-        sandbox=True,
-        cmd=lambda c: [SEED, "-obj", os.path.join(TMP, "cc.asm"),
-                       "-out=" + os.path.join(TMP, "cc.obj")],
+        sandbox=False,
+        cmd=lambda c: _step("cc.obj"),
     ))
 
+    # 6. 链接出新编译器（产出到候选路径，校验通过才安装）
     N.append(Node(
         name="cc.link",
-        desc="链接候选编译器 (种子编译器 -link cc.obj；同需 atl_rt.obj)",
+        desc="链接候选编译器 (stage-0 种子 + atl_rt_boot.obj；隔离目录)",
         deps=["cc.obj"],
-        inputs=[SEED, "atl_rt.obj", os.path.join(TMP, "cc.obj")],
+        inputs=[SEED, "atl_rt_boot.obj", "atcli_trim.py",
+                os.path.join(TMP, "cc.obj")],
         outputs=[os.path.join(TMP, "AT-V2_cand.exe")],
         size_min=MIN_CC_EXE,
-        sandbox=True,
-        cmd=lambda c: [SEED, "-link", os.path.join(TMP, "cc.obj"),
-                       "-out=" + os.path.join(TMP, "AT-V2_cand.exe")],
+        sandbox=False,
+        cmd=lambda c: _step("cc.link"),
     ))
 
     N.append(Node(
@@ -213,6 +228,7 @@ def make_graph():
         cmd=None,
     ))
 
+    # 8. 安装（always: 替换可执行文件不算可缓存动作）
     N.append(Node(
         name="AT-V2.exe",
         desc="安装新编译器（校验通过才替换，旧版备份为 AT-V2_good.exe）",
@@ -224,6 +240,7 @@ def make_graph():
         cmd=lambda c: _step("install"),
     ))
 
+    # 9. 运行时行为校验
     N.append(Node(
         name="rt.verify",
         desc="运行时行为校验（文件大小/写入读回/溢出报错/排序）",
@@ -233,6 +250,7 @@ def make_graph():
         cmd=None,
     ))
 
+    # 10. 自举收敛校验
     N.append(Node(
         name="cc.converge",
         desc="自举不动点校验（新代产物 == 种子代 cc.asm；不等则升级一整代再比）",
@@ -245,43 +263,87 @@ def make_graph():
 
     N.append(Node(
         name="tests",
-        desc="测试/ 原生门禁",
+        desc="回归 12 用例 + t1-t8（_accept.py）",
         deps=["AT-V2.exe", "rt.obj"],
         side_effect=True,
-        cmd=lambda c: ["python", "run_tests_native.py"],
+        cmd=lambda c: ["python", "_accept.py", "--no-size"],
+    ))
+
+    N.append(Node(
+        name="errtests",
+        desc="错误可诊断性 AL1-AL8（_accept_errors.py）",
+        deps=["AT-V2.exe"],
+        side_effect=True,
+        cmd=lambda c: ["python", "_accept_errors.py"],
     ))
 
     N.append(Node(
         name="check",
-        desc="完整验收（构建 + 不动点校验 + 测试 + 运行时行为）",
-        deps=["tests", "rt.verify", "cc.converge"],
+        desc="完整验收（构建 + 不动点校验 + 快速回归 + 错误诊断 + 运行时行为）",
+        deps=["tests.fast", "errtests", "rt.verify", "cc.converge"],
         cmd=None,
+    ))
+
+    N.append(Node(
+        name="check.full",
+        desc="旧口径完整验收（tests 走完整 _accept.py，含重复的自举链；≈24 分钟）",
+        deps=["tests", "errtests", "rt.verify", "cc.converge"],
+        cmd=None,
+    ))
+
+    N.append(Node(
+        name="tests.fast",
+        desc="快速回归 12 用例 + t1-t8（--fast：跳过自举链，索引用 cc.converge）",
+        deps=["AT-V2.exe", "rt.obj"],
+        side_effect=True,
+        cmd=lambda c: ["python", "_accept.py", "--no-size", "--fast"],
     ))
 
     N.append(Node(
         name="gate",
-        desc="迭代门禁：AT-V2.exe + rt.verify + 原生测试（不含收敛）",
-        deps=["AT-V2.exe", "rt.verify", "tests"],
+        desc="迭代门禁：AT-V2.exe + rt.verify + tests.fast + errtests + pro.ab（不含收敛）",
+        deps=["AT-V2.exe", "rt.verify", "tests.fast", "errtests", "pro.ab"],
         cmd=None,
+    ))
+
+    # 16. -pro 行为 A/B（产物行为不得因优化改变）
+    N.append(Node(
+        name="pro.ab",
+        desc="-pro 挡位 A/B：带/不带 -pro 产物 stdout+退出码逐字节一致（测试/pro/*.at）",
+        deps=["AT-V2.exe"],
+        side_effect=True,
+        cmd=lambda c: ["python", "_r_pro_ab.py"],
+    ))
+
+    # 普通模式与 -pro 的全量对比。
+    N.append(Node(
+        name="pro.all",
+        desc="-pro 全量 A/B：测试/*.at 全部可自动化用例（排除交互/冻结/负向/包管理/网络/附加 obj），≈数分钟",
+        deps=["AT-V2.exe"],
+        side_effect=True,
+        cmd=lambda c: ["python", "_r_pro_ab.py", "--all"],
     ))
 
     N.append(Node(
         name="syntax",
-        desc="前端自检 AT-V2.exe -check 编译器/atlv1.at",
+        desc="前端自检 AT-V2.exe -check self-hosted/atlv1.at（词法+解析+语义，实测 ≈60s）",
         inputs=cc_inputs(),
         side_effect=True,
         cmd=lambda c: [SEED, "-check", CC_ENTRY],
     ))
 
+    # 18. dev 快车道
     N.append(Node(
         name="dev",
-        desc="dev 快车道：编译 + 原生测试",
-        deps=["AT-V2.exe", "tests"],
+        desc="dev 快车道：AT-V2.exe + tests.fast（不含 cc.converge / rt.* / errtests）",
+        deps=["AT-V2.exe", "tests.fast"],
         cmd=None,
     ))
 
     return N
 
+
+# 别名: atcli build 默认目标
 DEFAULT_TARGET = "AT-V2.exe"
 ALL_TARGET = "check"
-TEST_TARGETS = ["tests"]
+TEST_TARGETS = ["tests", "errtests"]

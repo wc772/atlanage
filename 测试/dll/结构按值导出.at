@@ -1,4 +1,4 @@
-// Phase 2c: DLL 导出侧 C结构 按值 ABI（8B/16B INTEGER/SSE、>16B 隐藏返回指针）
+// DLL 导出侧 C结构 按值 ABI（8B/16B INTEGER/SSE、>16B 隐藏返回指针）
 C结构 Point {
     x: i32;
     y: i32;

@@ -1,0 +1,21 @@
+// AT 图形能力探测：Win32/GDI 图形内建（不开窗口，只创建/查询/关闭）
+打印("=== AT 图形内建探测 ===");
+
+// 帧缓冲/离屏能力（无窗口）
+错误打印("GFX framebuffer_addr=" + 图形.帧缓冲.地址());
+错误打印("GFX framebuffer_size=" + 图形.帧缓冲.尺寸());
+
+// 窗口创建（会开窗口，测完立刻关）
+设 hw = 图形.窗口.创建(320, 240, "AT-GFX-PROBE");
+错误打印("GFX win_handle=" + hw);
+如果(hw != 0){
+    错误打印("GFX win_size_w=" + 图形.窗口.大小(0));
+    图形.窗口.标题(hw, "AT-GFX-PROBE-2");
+    错误打印("GFX set_title_ok");
+};
+图形.窗口.关闭(hw);
+错误打印("GFX window_closed");
+
+// GPU 内存内建（离屏，不需要窗口）
+错误打印("GFX gpu_mem_probe=" + GL.版本());
+打印("=== 完成 ===");

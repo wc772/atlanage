@@ -1,0 +1,733 @@
+// 分析函数的参数、局部变量和返回值类型，为代码生成提供类型信息。
+
+设 g_ti_on = 0;
+设 g_ti_funcs = 0;
+设 g_ti_locals = 0;
+设 g_ti_stable = 0;
+设 g_ti_forward = 0;
+设 g_ti_params = 0;
+设 g_ti_rets = 0;
+设 g_ti_ret_forward = 0;
+设 g_ti_ret_mask = 0;
+设 g_ti_depth = 0;
+设 g_ti_escapes = 0;
+设 g_ti_has_call = 0;
+设 g_ti_call_nonint = 0;
+设 g_ti_mark_calls = 0;
+设 g_ti_scan_func = 空;
+设 g_ti_top = 空;
+设 g_ti_pass = 0;
+// -type-report：逐函数报告开关（只读 ti_* 注记，不改变任何推断结果）
+设 g_ti_report = 0;
+
+声明 ti_有默认(m){
+如果(m == 空 || m.param_defaults == 空){ 返回值 0; };
+设 i = 0;
+假如(i < m.param_defaults.长度()){
+如果(m.param_defaults.获取(i) != 空){ 返回值 1; };
+i = i + 1;
+};
+返回值 0;
+};
+
+类 TiVar {
+公开:
+设 name 存在;
+设 mask 存在;
+设 assigns 存在;
+设 changes 存在;
+设 is_param 存在;
+设 escapes 存在;
+设 esc_ret 存在;
+设 float_ok 存在;
+设 obj_ok 存在;
+设 local 存在;
+构造(n){
+name = n;
+mask = 0;
+assigns = 0;
+changes = 0;
+is_param = 0;
+escapes = 0;
+float_ok = 1;
+obj_ok = 1;
+local = 空;
+};
+};
+
+声明 ti_bit(k){
+如果(k == 1){ 返回值 1; };
+如果(k == 2){ 返回值 2; };
+如果(k == 3){ 返回值 8; };
+如果(k == 4){ 返回值 4; };
+如果(k == 5){ 返回值 1; };
+如果(k == 6){ 返回值 64; };
+如果(k == 16){ 返回值 16; };
+返回值 0;
+};
+
+// 第二遍：只给“callee 的 ti_int_ok + 实参严格 INT”的调用点加 fast_call=2。
+声明 ti_mark_calls(){
+设 i = 0;
+假如(i < g_sem_funcs.长度()){
+创建 SemMethod:m;
+m = g_sem_funcs.获取(i);
+如果(m.func != 空 && m.sem_func != 空){
+g_ti_scan_func = m.sem_func;
+ti_scan(m.func.then_block, [], 0);
+};
+i = i + 1;
+};
+i = 0;
+假如(i < g_sem_hooks.长度()){
+创建 SemMethod:m;
+m = g_sem_hooks.获取(i);
+如果(m.func != 空 && m.sem_func != 空){
+g_ti_scan_func = m.sem_func;
+ti_scan(m.func.then_block, [], 0);
+};
+i = i + 1;
+};
+i = 0;
+假如(i < g_sem_classes.长度()){
+创建 SemClass:c;
+c = g_sem_classes.获取(i);
+设 j = 0;
+假如(j < c.methods.长度()){
+创建 SemMethod:m;
+m = c.methods.获取(j);
+如果(m.func != 空 && m.sem_func != 空){
+g_ti_scan_func = m.sem_func;
+ti_scan(m.func.then_block, [], 0);
+};
+j = j + 1;
+};
+	i = i + 1;
+};
+如果(g_ti_top != 空){
+创建 SemFunc:mf;
+创建 ArrayList:ml;
+mf.locals = ml;
+g_ti_scan_func = mf;
+设 ti = 0;
+假如(ti < g_ti_top.长度()){
+ti_scan(g_ti_top.获取(ti), [], 0);
+ti = ti + 1;
+};
+};
+g_ti_scan_func = 空;
+返回值 0;
+};
+
+声明 ti_abi_mark(){
+如果(g_ti_on != 1){ 返回值 0; };
+如果(g_dcs_off == 1 || g_kill_special == 1 || g_flash == -1){ 返回值 0; };
+设 i = 0;
+假如(i < g_sem_funcs.长度()){
+创建 SemMethod:m;
+m = g_sem_funcs.获取(i);
+创建 SemFunc:f;
+f = m.sem_func;
+如果(f != 空 && m.kind == 1 && m.is_ctor == 0 && m.vararg == 0 &&
+   ti_有默认(m) == 0 && f.nparams <= 4 && f.ti_int_ok == 1){
+f.dom_closed = 1;
+f.dom_ret = 1;
+f.ret_type_kind = 1;
+f.n_dom_params = f.nparams;
+如果(f.dom_params == 空){ 创建 ArrayList:dp; f.dom_params = dp; };
+设 p = 0;
+假如(p < f.nparams){
+如果(p < f.dom_params.长度()){ f.dom_params.设置(p, 1); }否则{ f.dom_params.添加(1); };
+p = p + 1;
+};
+f.dcs_off = 0;
+};
+i = i + 1;
+};
+g_ti_mark_calls = 1;
+ti_mark_calls();
+g_ti_mark_calls = 0;
+返回值 0;
+};
+
+声明 ti_mask_count(mask){
+设 m = mask;
+设 c = 0;
+假如(m != 0){
+如果((m & 1) == 1){ c = c + 1; };
+m = m >> 1;
+};
+返回值 c;
+};
+
+声明 ti_kind_from_mask(mask){
+如果(mask == 1){ 返回值 1; };
+如果(mask == 2){ 返回值 2; };
+如果(mask == 4){ 返回值 4; };
+如果(mask == 8){ 返回值 3; };
+如果(mask == 16){ 返回值 3; };
+如果(mask == 64){ 返回值 6; };
+返回值 0;
+};
+
+声明 ti_find(vars, name){
+设 i = 0;
+假如(i < vars.长度()){
+创建 TiVar:v;
+v = vars.获取(i);
+如果(v.name == name){ 返回值 v; };
+i = i + 1;
+};
+返回值 空;
+};
+
+声明 ti_new(vars, name, is_param, local){
+创建 TiVar:v;
+v = 创建 TiVar(name);
+v.is_param = is_param;
+v.local = local;
+vars.添加(v);
+返回值 v;
+};
+
+声明 ti_assign(v, k, line){
+如果(v == 空){ 返回值 0; };
+v.assigns = v.assigns + 1;
+设 b = ti_bit(k);
+如果(b == 0){ b = 32; };
+如果(v.mask == 0){
+v.mask = b;
+返回值 0;
+};
+如果((v.mask & b) == 0){
+v.mask = v.mask | b;
+v.changes = v.changes + 1;
+};
+返回值 0;
+};
+
+声明 ti_note_float(v, e){
+如果(v == 空){ 返回值 0; };
+如果(e == 空){ v.float_ok = 0; 返回值 0; };
+如果(e.type == AST_LITERAL && e.op == LIT_FLOAT){ 返回值 0; };
+如果(e.sem != 空 && (e.sem.type_kind == 4 || e.sem.type_kind == 6)){ 返回值 0; };
+// 只有能确定 codegen 会走 raw double 存储的赋值才允许把局部标成 float。
+v.float_ok = 0;
+返回值 0;
+};
+
+声明 ti_note_obj(v, e){
+如果(v == 空){ 返回值 0; };
+如果(e == 空){ v.obj_ok = 0; 返回值 0; };
+如果(e.type == AST_NEW || e.type == AST_LIST_LIT){ 返回值 0; };
+如果(e.sem != 空 && e.sem.type_kind == 3){ 返回值 0; };
+// 对象槽（type_kind=3）只接受确定会以 boxed 对象存储的 RHS。
+v.obj_ok = 0;
+返回值 0;
+};
+
+声明 ti_expr_kind_inner(e, vars, f){
+如果(e == 空){ 返回值 0; };
+创建 ASTNode:n;
+n = e;
+如果(n.type == AST_LITERAL){
+如果(n.op == LIT_INT){ 返回值 1; };
+如果(n.op == LIT_FLOAT){ 返回值 4; };
+如果(n.op == LIT_STRING){ 返回值 2; };
+如果(n.op == LIT_TRUE){ 返回值 16; };
+如果(n.op == LIT_FALSE){ 返回值 16; };
+如果(n.op == LIT_NULL){ 返回值 16; };
+返回值 0;
+};
+如果(n.type == AST_NEW){ 返回值 3; };
+如果(n.type == AST_LIST_LIT){ 返回值 3; };
+如果(n.type == AST_VAR){
+创建 TiVar:v;
+v = ti_find(vars, n.sval);
+如果(v != 空){
+如果((v.mask & 32) != 0){ 返回值 0; };
+如果(v.mask == 1){ 返回值 1; };
+如果(v.mask == 2){ 返回值 2; };
+如果(v.mask == 4){ 返回值 4; };
+如果(v.mask == 8){ 返回值 3; };
+如果(v.mask == 16){ 返回值 3; };
+如果(v.mask == 64){ 返回值 6; };
+};
+返回值 infer_expr_kind(e, f);
+};
+如果(n.type == AST_BINARY){
+设 lk = ti_expr_kind(n.lhs, vars, f);
+设 rk = ti_expr_kind(n.rhs, vars, f);
+如果(n.op == TOK_PLUS){
+如果(lk == 2 || rk == 2){ 返回值 2; };
+如果(lk == 3 || rk == 3){ 返回值 3; };
+};
+如果(n.op == TOK_EQ || n.op == TOK_NE || n.op == TOK_LT ||
+   n.op == TOK_GT || n.op == TOK_LE || n.op == TOK_GE ||
+   n.op == TOK_AND || n.op == TOK_OR){ 返回值 16; };
+如果(lk == 4 || rk == 4){ 返回值 4; };
+如果(lk == 6 || rk == 6){ 返回值 6; };
+如果(lk == 1 && rk == 1){ 返回值 1; };
+如果(lk == 3 || rk == 3){ 返回值 3; };
+返回值 0;
+};
+如果(n.type == AST_UNARY){
+设 uk = ti_expr_kind(n.operand, vars, f);
+如果(n.op == TOK_NOT){ 返回值 16; };
+返回值 uk;
+};
+如果(n.type == AST_CALL || n.type == AST_METHODCALL ||
+   n.type == AST_HOOKCALL || n.type == AST_MODCALL ||
+   n.type == AST_MEMBER || n.type == AST_INDEX){
+    如果(n.type == AST_CALL && n.sem != 空 &&
+       (n.sem.kind == SN_FUNC || n.sem.kind == SN_METHOD || n.sem.kind == SN_PKGFUNC)){
+        创建 SemMethod:callee2;
+        callee2 = dcs按id找方法(n.sem.target_id);
+        如果(callee2 != 空 && callee2.sem_func != 空){
+            如果(callee2.sem_func.ret_type_kind == 1){ 返回值 1; };
+            如果(callee2.sem_func.ret_type_kind == 2){ 返回值 2; };
+            如果(callee2.sem_func.ret_type_kind == 4){ 返回值 4; };
+            如果(callee2.sem_func.ret_type_kind == 6){ 返回值 6; };
+        };
+    };
+返回值 infer_expr_kind(e, f);
+};
+返回值 0;
+};
+
+声明 ti_stmt_inner(n, vars, f){
+如果(n == 空){ 返回值 0; };
+创建 ASTNode:x;
+x = n;
+如果(x.type == AST_VARDECL){
+设 names = x.var_names;
+设 inits = x.var_inits;
+如果(names == 空){ 返回值 0; };
+设 i = 0;
+假如(i < names.长度()){
+设 nm = names.获取(i);
+设 init = 空;
+如果(inits != 空 && i < inits.长度()){ init = inits.获取(i); };
+设 k = 0;
+如果(init != 空){ k = ti_expr_kind(init, vars, f); };
+创建 TiVar:v;
+v = ti_find(vars, nm);
+如果(v == 空){ v = ti_new(vars, nm, 0, 空); };
+ti_assign(v, k, x.line);
+如果(k == 4 || k == 6){ ti_note_float(v, init); };
+如果(k == 3){ ti_note_obj(v, init); };
+i = i + 1;
+};
+返回值 0;
+};
+如果(x.type == AST_ASSIGN){
+如果(x.lhs != 空 && x.lhs.type == AST_VAR){
+创建 TiVar:v;
+v = ti_find(vars, x.lhs.sval);
+如果(v == 空){ v = ti_new(vars, x.lhs.sval, 0, 空); };
+设 ak = ti_expr_kind(x.rhs, vars, f);
+ti_assign(v, ak, x.line);
+如果(ak == 4 || ak == 6){ ti_note_float(v, x.rhs); };
+如果(ak == 3){ ti_note_obj(v, x.rhs); };
+}否则{
+ti_stmt(x.lhs, vars, f);
+ti_stmt(x.rhs, vars, f);
+};
+返回值 0;
+};
+如果(x.type == AST_EXPRSTMT){
+ti_expr_kind(x.operand, vars, f);
+ti_expr_kind(x.rhs, vars, f);
+返回值 0;
+};
+如果(x.type == AST_RETURN){
+设 k = ti_expr_kind(x.ret_value, vars, f);
+如果(k != 0){ g_ti_ret_mask = g_ti_ret_mask | ti_bit(k); }
+否则{ g_ti_ret_mask = g_ti_ret_mask | 32; };
+返回值 0;
+};
+如果(x.type == AST_IF){
+ti_stmt(x.then_block, vars, f);
+ti_stmt(x.else_block, vars, f);
+ti_stmt(x.cond, vars, f);
+返回值 0;
+};
+如果(x.type == AST_LOOP){
+ti_stmt(x.loop_init, vars, f);
+ti_stmt(x.loop_step, vars, f);
+ti_stmt(x.loop_body, vars, f);
+ti_stmt(x.loop_cond, vars, f);
+ti_stmt(x.loop_count, vars, f);
+返回值 0;
+};
+如果(x.type == AST_TRY){
+g_ti_call_nonint = 1;
+ti_stmt(x.then_block, vars, f);
+ti_stmt(x.catch_block, vars, f);
+ti_stmt(x.finally_block, vars, f);
+返回值 0;
+};
+如果(x.type == AST_BLOCK){
+如果(x.children == 空){ 返回值 0; };
+设 i = 0;
+假如(i < x.children.长度()){
+ti_stmt(x.children.获取(i), vars, f);
+i = i + 1;
+};
+返回值 0;
+};
+// 通用默认处理：遍历 children，保证嵌套块/语句不丢。
+如果(x.children == 空){ 返回值 0; };
+设 i = 0;
+假如(i < x.children.长度()){
+ti_stmt(x.children.获取(i), vars, f);
+i = i + 1;
+};
+返回值 0;
+};
+
+声明 ti_expr_kind(e, vars, f){
+g_ti_depth = g_ti_depth + 1;
+如果(g_ti_depth > 256){ g_ti_depth = g_ti_depth - 1; 返回值 0; };
+设 r = ti_expr_kind_inner(e, vars, f);
+g_ti_depth = g_ti_depth - 1;
+返回值 r;
+};
+
+声明 ti_stmt(n, vars, f){
+g_ti_depth = g_ti_depth + 1;
+如果(g_ti_depth > 256){ g_ti_depth = g_ti_depth - 1; 返回值 0; };
+ti_stmt_inner(n, vars, f);
+g_ti_depth = g_ti_depth - 1;
+返回值 0;
+};
+
+声明 ti_mark_escape(n, vars){
+如果(n == 空){ 返回值 0; };
+创建 ASTNode:x;
+x = n;
+如果(x.type == AST_VAR){
+创建 TiVar:v;
+v = ti_find(vars, x.sval);
+如果(v != 空){ v.escapes = 1; };
+};
+返回值 0;
+};
+
+声明 ti_scan_inner(n, vars, ctx){
+如果(n == 空){ 返回值 0; };
+创建 ASTNode:x;
+x = n;
+如果(g_ti_mark_calls == 1 && x.type == AST_FUNC){ 返回值 0; };
+如果(x.type == AST_CALL || x.type == AST_METHODCALL ||
+   x.type == AST_HOOKCALL || x.type == AST_MODCALL){
+    g_ti_has_call = 1;
+    设 retok = 0;
+    如果(x.type == AST_CALL && x.sem != 空 &&
+       (x.sem.kind == SN_FUNC || x.sem.kind == SN_METHOD || x.sem.kind == SN_PKGFUNC)){
+        创建 SemMethod:cm2;
+        cm2 = dcs按id找方法(x.sem.target_id);
+        如果(cm2 != 空 && cm2.sem_func != 空 && cm2.sem_func.ret_type_kind == 1){ retok = 1; };
+    };
+    如果(retok == 0){ g_ti_call_nonint = 1; };
+};
+如果(g_ti_mark_calls == 1 && x.type == AST_CALL && g_ti_scan_func != 空){
+创建 SemNode:cs;
+cs = x.sem;
+如果(cs != 空 && (cs.kind == SN_FUNC || cs.kind == SN_METHOD || cs.kind == SN_PKGFUNC)){
+创建 SemMethod:callee;
+callee = dcs按id找方法(cs.target_id);
+如果(callee != 空 && callee.sem_func != 空 && callee.sem_func.ti_int_ok == 1 &&
+   callee.vararg == 0 && ti_有默认(callee) == 0 &&
+   callee.sem_func.nparams <= 4 && x.args != 空 &&
+   x.args.长度() == callee.sem_func.nparams){
+设 ok = 1;
+设 ai = 0;
+假如(ai < x.args.长度()){
+如果(dcs严格可证(x.args.获取(ai), g_ti_scan_func) == 0){ ok = 0; 跳出; };
+ai = ai + 1;
+};
+如果(ok == 1){ cs.fast_call = 2; cs.type_kind = T_INT; };
+};
+};
+};
+设 ec = ctx;
+如果(x.type == AST_ASYNC){ ec = 1; };
+如果(x.type == AST_VAR){
+如果(ec == 1){ ti_mark_escape(x, vars); };
+返回值 0;
+};
+如果(x.type == AST_UNARY && x.op == TOK_AMP){ ti_mark_escape(x.operand, vars); };
+如果(x.type == AST_REF || x.type == AST_DEREF){ ti_mark_escape(x.operand, vars); };
+// 去盒判定（float/obj raw 槽）会给出危险的"可留在裸槽"结论。
+如果(x.type == AST_RETURN){
+ti_scan(x.ret_value, vars, 1);
+如果(x.ret_value != 空 && x.ret_value.type == AST_VAR){
+    创建 TiVar:rv;
+    rv = ti_find(vars, x.ret_value.sval);
+    如果(rv != 空){ rv.esc_ret = 1; };
+};
+返回值 0;
+};
+如果(x.type == AST_THROW){
+ti_scan(x.operand, vars, 1);
+返回值 0;
+};
+如果(x.children != 空){
+设 i = 0;
+假如(i < x.children.长度()){
+ti_scan(x.children.获取(i), vars, ec);
+i = i + 1;
+};
+};
+ti_scan(x.operand, vars, ec);
+ti_scan(x.lhs, vars, ec);
+ti_scan(x.rhs, vars, ec);
+ti_scan(x.obj, vars, ec);
+ti_scan(x.index, vars, ec);
+ti_scan(x.callee, vars, ec);
+ti_scan(x.cond, vars, ec);
+ti_scan(x.then_block, vars, ec);
+ti_scan(x.else_block, vars, ec);
+ti_scan(x.catch_block, vars, ec);
+ti_scan(x.finally_block, vars, ec);
+ti_scan(x.ret_value, vars, ec);
+ti_scan(x.loop_init, vars, ec);
+ti_scan(x.loop_cond, vars, ec);
+ti_scan(x.loop_step, vars, ec);
+ti_scan(x.loop_count, vars, ec);
+ti_scan(x.loop_item, vars, ec);
+ti_scan(x.loop_item2, vars, ec);
+ti_scan(x.loop_body, vars, ec);
+ti_scan(x.base_expr, vars, ec);
+ti_scan(x.pair_left, vars, ec);
+ti_scan(x.pair_right, vars, ec);
+ti_scan(x.event_expr, vars, ec);
+ti_scan(x.call_node, vars, ec);
+ti_scan(x.lambda_func, vars, 1);
+ti_scan(x.block_arg, vars, 1);
+如果(x.filters != 空){
+设 j = 0;
+假如(j < x.filters.长度()){
+ti_scan(x.filters.获取(j), vars, 1);
+j = j + 1;
+};
+};
+如果(x.var_inits != 空){
+设 k = 0;
+假如(k < x.var_inits.长度()){
+ti_scan(x.var_inits.获取(k), vars, ec);
+k = k + 1;
+};
+};
+如果(x.new_args != 空){
+设 m = 0;
+假如(m < x.new_args.长度()){
+ti_scan(x.new_args.获取(m), vars, ec);
+m = m + 1;
+};
+};
+如果(x.second_args != 空){
+设 s = 0;
+假如(s < x.second_args.长度()){
+ti_scan(x.second_args.获取(s), vars, ec);
+s = s + 1;
+};
+};
+如果(x.args != 空){
+设 a = 0;
+假如(a < x.args.长度()){
+ti_scan(x.args.获取(a), vars, ec);
+a = a + 1;
+};
+};
+返回值 0;
+};
+
+声明 ti_scan(n, vars, ctx){
+g_ti_depth = g_ti_depth + 1;
+如果(g_ti_depth > 256){ g_ti_depth = g_ti_depth - 1; 返回值 0; };
+ti_scan_inner(n, vars, ctx);
+g_ti_depth = g_ti_depth - 1;
+返回值 0;
+};
+
+声明 ti_sync(vars){
+设 i = 0;
+假如(i < vars.长度()){
+创建 TiVar:v;
+v = vars.获取(i);
+如果(v.local != 空){
+创建 SemLocal:l;
+l = v.local;
+l.ti_mask = v.mask;
+l.ti_assigns = v.assigns;
+l.ti_changes = v.changes;
+l.ti_forward = v.changes;
+如果(ti_kind_from_mask(v.mask) != 0 && v.changes == 0){ l.ti_stable = 1; }否则{ l.ti_stable = 0; };
+l.ti_escapes = v.escapes;
+l.esc_ret = v.esc_ret;
+如果(v.escapes == 1){ g_ti_escapes = g_ti_escapes + 1; };
+如果(l.storage_type == 0 && v.is_param == 0 && v.escapes == 0 && v.changes == 0 && v.float_ok == 1){
+如果(v.mask == 4){ l.type_kind = 4; };
+又如果(v.mask == 6){ l.type_kind = 6; };
+};
+如果(l.storage_type == 0 && v.is_param == 0 && v.escapes == 0 && v.changes == 0 && v.obj_ok == 1 && v.mask == 8){
+l.type_kind = 3;
+};
+};
+g_ti_locals = g_ti_locals + 1;
+如果(v.is_param == 1){ g_ti_params = g_ti_params + 1; };
+如果(ti_kind_from_mask(v.mask) != 0 && v.changes == 0){ g_ti_stable = g_ti_stable + 1; };
+如果(v.changes > 0){ g_ti_forward = g_ti_forward + 1; };
+i = i + 1;
+};
+返回值 0;
+};
+
+声明 ti_func(m, owner){
+如果(m == 空){ 返回值 0; };
+如果(m.func == 空){ 返回值 0; };
+创建 SemFunc:f;
+f = m.sem_func;
+如果(f == 空){ 返回值 0; };
+创建 ArrayList:vars;
+设 i = 0;
+假如(i < f.locals.长度()){
+创建 SemLocal:l;
+l = f.locals.获取(i);
+创建 TiVar:v;
+v = 创建 TiVar(l.name);
+v.local = l;
+如果(i < f.nparams){ v.is_param = 1; };
+v.mask = ti_bit(l.type_kind);
+vars.添加(v);
+i = i + 1;
+};
+g_ti_ret_mask = 0;
+g_ti_has_call = 0;
+g_ti_call_nonint = 0;
+ti_stmt(m.func.then_block, vars, f);
+ti_scan(m.func.then_block, vars, 0);
+设 allint = 1;
+设 vi0 = 0;
+假如(vi0 < vars.长度()){
+创建 TiVar:v0;
+v0 = vars.获取(vi0);
+如果(v0.mask != 0 && v0.mask != 1){ allint = 0; };
+vi0 = vi0 + 1;
+};
+如果(g_ti_ret_mask == 1 && g_ti_call_nonint == 0 && f.ret_type_kind == 0){ f.ret_type_kind = 1; };
+如果(g_ti_ret_mask == 1 && g_ti_call_nonint == 0 && allint == 1){
+f.ti_int_ok = 1;
+}否则{
+f.ti_int_ok = 0;
+};
+ti_sync(vars);
+g_ti_funcs = g_ti_funcs + 1;
+g_ti_rets = g_ti_rets + 1;
+如果(ti_mask_count(g_ti_ret_mask) > 1){ g_ti_ret_forward = g_ti_ret_forward + 1; };
+返回值 0;
+};
+
+// -type-report 的逐函数明细行。只读 ti_* 注记与 SemFunc 的返回域/ABI 注记，
+// 不做推断、不改槽 —— 纯观测。输出到 stderr（stdout 只承载汇编流）。
+声明 ti_report_one(m){
+如果(m == 空 || m.sem_func == 空){ 返回值 0; };
+创建 SemFunc:sf;
+sf = m.sem_func;
+设 nloc = 0;
+设 npar = 0;
+设 nst = 0;
+设 nfw = 0;
+设 nes = 0;
+设 nint = 0;
+设 nchg = 0;
+设 nesc_ret = 0;
+设 nleaf = 0;
+	设 k = 0;
+	假如(k < sf.locals.长度()){
+		创建 SemLocal:l;
+		l = sf.locals.获取(k);
+		nloc = nloc + 1;
+		如果(k < sf.nparams){ npar = npar + 1; };
+		如果(l.ti_stable == 1){ nst = nst + 1; };
+		如果(l.ti_forward == 1){ nfw = nfw + 1; };
+		如果(l.ti_escapes == 1){ nes = nes + 1; };
+		如果(l.ti_changes != 0){ nchg = nchg + 1; };
+		如果(l.esc_ret == 1){ nesc_ret = nesc_ret + 1; };
+		如果(l.ti_changes == 0 && l.ti_stable == 1){ nleaf = nleaf + 1; };
+		如果(l.type_kind == 1){ nint = nint + 1; };
+		k = k + 1;
+	};
+	错误打印("[type-report] func=" + m.name + " locals=" + nloc + " params=" + npar +
+	" stable=" + nst + " forward=" + nfw + " escape=" + nes + " int_slot=" + nint +
+	" ret_kind=" + sf.ret_type_kind + " int_abi=" + sf.ti_int_ok +
+	" changes=" + nchg + " esc_ret=" + nesc_ret + " leaf=" + nleaf);
+返回值 0;
+};
+声明 ti_run(decls){
+如果(g_ti_on == 0){ 返回值 0; };
+g_ti_top = decls;
+g_ti_funcs = 0;
+g_ti_locals = 0;
+g_ti_stable = 0;
+g_ti_forward = 0;
+g_ti_params = 0;
+g_ti_rets = 0;
+g_ti_ret_forward = 0;
+g_ti_escapes = 0;
+设 i = 0;
+假如(i < g_sem_funcs.长度()){
+创建 SemMethod:m;
+m = g_sem_funcs.获取(i);
+ti_func(m, 空);
+i = i + 1;
+};
+i = 0;
+假如(i < g_sem_hooks.长度()){
+创建 SemMethod:m;
+m = g_sem_hooks.获取(i);
+ti_func(m, 空);
+i = i + 1;
+};
+i = 0;
+假如(i < g_sem_classes.长度()){
+创建 SemClass:c;
+c = g_sem_classes.获取(i);
+设 j = 0;
+假如(j < c.methods.长度()){
+创建 SemMethod:m;
+m = c.methods.获取(j);
+ti_func(m, c);
+j = j + 1;
+};
+i = i + 1;
+};
+错误打印("[typeinfer] 函数=" + g_ti_funcs + " 局部=" + g_ti_locals +
+ " 稳定=" + g_ti_stable + " 转发=" + g_ti_forward +
+ " 逃逸=" + g_ti_escapes +
+ " 参数=" + g_ti_params + " 返回=" + g_ti_rets +
+ " 返回转发=" + g_ti_ret_forward);
+// 外层那一趟打印，否则每个函数会重复两遍。
+如果(g_ti_report == 1 && g_ti_pass == 0){
+设 ri = 0;
+假如(ri < g_sem_funcs.长度()){ ti_report_one(g_sem_funcs.获取(ri)); ri = ri + 1; };
+ri = 0;
+假如(ri < g_sem_hooks.长度()){ ti_report_one(g_sem_hooks.获取(ri)); ri = ri + 1; };
+ri = 0;
+假如(ri < g_sem_classes.长度()){
+创建 SemClass:rcls;
+rcls = g_sem_classes.获取(ri);
+设 rj = 0;
+假如(rj < rcls.methods.长度()){ ti_report_one(rcls.methods.获取(rj)); rj = rj + 1; };
+ri = ri + 1;
+};
+};
+如果(g_ti_pass == 0){
+    g_ti_pass = 1;
+    ti_run(decls);
+    g_ti_pass = 0;
+};
+返回值 0;
+};

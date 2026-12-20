@@ -1,5 +1,4 @@
-// 222_owner关系 — 独立窗口设置 owner
-// 规格: AUI_V1.1_规格.md §9.1
+// 独立窗口设置 owner
 // 期望: 归属=true
 // 期望: owner=1
 // 期望: PASS 222

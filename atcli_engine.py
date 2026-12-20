@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-
+# -*- coding: utf-8 -*-
+"""按依赖图调度构建，复用缓存并检查产物大小和可执行性。"""
 import hashlib
 import json
 import os
@@ -15,14 +16,23 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = ".atcache"
 STATE_FILE = os.path.join(CACHE_DIR, "state.json")
 
+
 class BuildError(Exception):
-    pass
+    """构建失败（带节点名与原因）"""
+
 
 def _log(msg):
     print(msg, flush=True)
 
-def file_fingerprint(path):
 
+# 文件指纹
+def file_fingerprint(path):
+    """文件指纹 = 内容 md5（纯内容，不用 mtime）
+
+    刻意不含 mtime: 安装步骤会刷新可执行文件的 mtime 但内容不变，
+    若把 mtime 计入指纹就会出现"装完又被判定过期、每轮重复全量重建"。
+    内容哈希才是正确判据（本项目节点输入都在 MB 量级，成本可接受）。
+    """
     if not os.path.exists(path):
         return "missing"
     h = hashlib.md5()
@@ -37,9 +47,11 @@ def file_fingerprint(path):
         return "unreadable"
     return h.hexdigest()
 
+
+# 节点
 @dataclass
 class Node:
-
+    """一个构建节点。"""
     name: str
     desc: str = ""
     deps: list = field(default_factory=list)
@@ -51,51 +63,78 @@ class Node:
     side_effect: bool = False
     always: bool = False
     cwd: str = None
-    creates: list = field(default_factory=list)
-    sandbox: bool = False
+    creates: list = field(default_factory=list)   # 运行期产物（也纳入交付检查）
+    sandbox: bool = False                          # 在隔离沙箱内执行 + 检测未声明产物
+    env_inputs: tuple = ()                         # 计入指纹的环境变量名（按名排序）
+    # opt-in：调度仍依赖上游成功，但只按声明的接口产物内容决定是否重编。
+    # {上游节点名: (相对路径, 指纹函数)}。普通依赖的语义和缓存格式不变。
+    interface_deps: dict = field(default_factory=dict)
 
     def fingerprint(self, ctx):
+        """节点指纹 = 命令 + 输入文件指纹 + 声明的环境变量 + 依赖节点指纹
 
+        env_inputs 只在**显式声明**时计入（未声明的变量变化不影响指纹）；
+        按变量名排序，声明顺序不影响结果。未设置 / 空串 / 非空值是三种
+        不同状态（空串不等于未设置），用 JSON 的 null / "" / 字符串区分。
+        """
         h = hashlib.md5()
         h.update(self.name.encode())
         if self.cmd:
             try:
                 argv = self.cmd(ctx)
-            except Exception as e:
+            except Exception as e:            # 命令构造失败也要进指纹（会立即报错）
                 argv = ["<cmd-error>", str(e)]
             h.update(json.dumps(argv, ensure_ascii=False).encode())
+        projections = {path: fn for path, fn in self.interface_deps.values()}
         for f in self.inputs:
-            h.update(("%s=%s" % (f, file_fingerprint(os.path.join(ROOT, f)))).encode())
+            path = os.path.join(ROOT, f)
+            if f in projections:
+                fp = projections[f](path) if os.path.isfile(path) else 'missing'
+                h.update(json.dumps(['interface', f, fp], ensure_ascii=False).encode())
+            else:
+                h.update(("%s=%s" % (f, file_fingerprint(path))).encode())
+        for var in sorted(set(self.env_inputs or ())):
+            val = os.environ[var] if var in os.environ else None
+            h.update(json.dumps(["env", var, val]).encode())
         for d in sorted(self.deps):
-            h.update(("%s@%s" % (d, ctx.known.get(d, "?"))).encode())
+            if d in self.interface_deps:
+                h.update(json.dumps(['uses', d, self.interface_deps[d][0]]).encode())
+            else:
+                h.update(("%s@%s" % (d, ctx.known.get(d, "?"))).encode())
         if self.size_min is not None:
             h.update(str(self.size_min).encode())
         return h.hexdigest()
 
+
 class Ctx:
+    """构建上下文: 路径、缓存状态、工具定位、节点索引"""
 
     def __init__(self, verbose=False, dry=False):
         self.verbose = verbose
         self.dry = dry
-        self.known = {}
+        self.known = {}            # node -> 指纹
         self.built = set()
         self.skipped = set()
-        self.verified = set()
-        self.warnings = []
-        self.times = {}
+        self.verified = set()      # 通过额外校验的节点
+        self.warnings = []         # (节点, 未声明产物) —— 隐式输出检测
+        self.times = {}            # node -> 秒
         self.lock = threading.Lock()
         self._load_state()
 
+    # 路径
     def p(self, *parts):
         return os.path.join(ROOT, *parts)
 
     def exists(self, rel):
         return os.path.exists(self.p(rel))
 
+    # 缓存状态
     def _load_state(self):
         try:
             with open(self.p(STATE_FILE), encoding="utf-8") as f:
                 self.state = json.load(f)
+            if not isinstance(self.state, dict) or not isinstance(self.state.get('nodes'), dict):
+                self.state = {'nodes': {}}
         except (OSError, ValueError):
             self.state = {"nodes": {}}
 
@@ -109,15 +148,22 @@ class Ctx:
         os.replace(tmp, self.p(STATE_FILE))
 
     def cached_ok(self, node):
-
+        """缓存命中判定: 指纹一致 + 全部产物存在、尺寸达标、内容哈希与记录一致。"""
         rec = self.state.get("nodes", {}).get(node.name)
-        if not rec or rec.get("fp") != self.known.get(node.name):
+        if not isinstance(rec, dict) or rec.get("fp") != self.known.get(node.name):
             return False, "指纹变化"
+        recorded = rec.get("outputs")
+        if not isinstance(recorded, dict):
+            recorded = {}
         for o in node.outputs:
             if not self.exists(o):
                 return False, "产物缺失 " + o
             if node.size_min is not None and os.path.getsize(self.p(o)) < node.size_min:
                 return False, "产物过小 " + o
+            if o not in recorded:
+                return False, "产物哈希未记录 " + o
+            if file_fingerprint(self.p(o)) != recorded[o]:
+                return False, "产物内容变化 " + o
         return True, "命中"
 
     def record(self, node):
@@ -128,8 +174,9 @@ class Ctx:
             "when": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
 
+    # 执行
     def run(self, argv, cwd=None, timeout=1800, capture=False, shell=False):
-
+        """执行命令。capture=False → 直通输出(构建步骤想看进度)。"""
         if self.dry:
             _log("      [dry-run] " + " ".join(argv))
             return 0, b"", b""
@@ -148,13 +195,20 @@ class Ctx:
         except FileNotFoundError as e:
             return -998, b"", str(e).encode()
 
-def _run_sandboxed(node, ctx, argv):
 
+# 沙箱执行
+def _run_sandboxed(node, ctx, argv):
+    """在隔离沙箱内执行节点命令。
+
+    返回 (rc, stdout, stderr, undeclared)。
+    沙箱镜像**声明过的输入 + 工具白名单**，cwd 指向沙箱根，
+    执行后把声明的产物拷回仓库，并报告"没声明却出现"的文件（隐式输出检测）。
+    """
     from atcli_sandbox import Sandbox
 
     inputs = list(node.inputs)
     if node.cwd:
-
+        # 节点在子目录里跑（如 atp）: 镜像该目录下的输入
         inputs = [os.path.join(node.cwd, f).replace("\\", "/")
                   if not f.startswith(node.cwd) else f for f in inputs]
     try:
@@ -169,7 +223,10 @@ def _run_sandboxed(node, ctx, argv):
     except Exception as e:
         return -997, b"", ("沙箱异常: %s" % e).encode(), []
 
+
+# 依赖图
 class Graph:
+    """依赖图: 校验 + 拓扑序 + 目标闭包 + 并行调度"""
 
     def __init__(self, nodes):
         self.nodes = {}
@@ -179,12 +236,21 @@ class Graph:
             self.nodes[n.name] = n
         self._validate()
 
+    # 校验
     def _validate(self):
         for n in self.nodes.values():
             for d in n.deps:
                 if d not in self.nodes:
                     raise BuildError("节点 %s 依赖不存在的节点 %s" % (n.name, d))
-
+            seen = set()
+            for dep, spec in n.interface_deps.items():
+                if dep not in n.deps or not isinstance(spec, tuple) or len(spec) != 2:
+                    raise BuildError('节点 %s 的接口依赖声明无效: %s' % (n.name, dep))
+                path, fn = spec
+                if (not callable(fn) or path not in n.inputs or path in seen
+                        or path not in self.nodes[dep].outputs):
+                    raise BuildError('节点 %s 的接口须为上游唯一且已声明的输入: %s' % (n.name, path))
+                seen.add(path)
             if n.sandbox:
                 have = set(x.replace("\\", "/") for x in n.inputs)
                 for d in n.deps:
@@ -224,8 +290,9 @@ class Graph:
                     return r
         return None
 
+    # 目标闭包
     def closure(self, targets):
-
+        """目标及其全部传递依赖（保持稳定顺序）"""
         seen, order = set(), []
 
         def visit(name):
@@ -242,15 +309,18 @@ class Graph:
             visit(t)
         return order
 
+    # 并行调度
     def build(self, targets, ctx, jobs=1, force=False):
+        """按依赖顺序构建目标闭包；无依赖关系的节点可并行。
 
+        返回 (ok, 报告字典)。任一节点失败即中止（不继续消费它的下游）。
+        """
         order = self.closure(targets)
         pending = set(order)
         done, failed = set(), {}
         report = {"executed": [], "skipped": [], "failed": [], "verified": []}
 
-        for name in order:
-            ctx.known[name] = self.nodes[name].fingerprint(ctx)
+        # 在上游目标完成后计算生成文件的摘要。
 
         while pending:
             ready = [n for n in order if n in pending
@@ -259,7 +329,7 @@ class Graph:
                 if failed:
                     break
                 raise BuildError("调度死锁: " + ", ".join(sorted(pending)))
-
+            # 只跑"就绪且依赖全部成功"的节点
             runnable = []
             for n in ready:
                 if any(d in failed for d in self.nodes[n].deps):
@@ -272,6 +342,9 @@ class Graph:
                 continue
 
             wave = runnable[:max(1, jobs)]
+            # 就绪 wave 的指纹现算（wave 内节点互不依赖，顺序无影响）
+            for n in wave:
+                ctx.known[n] = self.nodes[n].fingerprint(ctx)
             results = {}
             if jobs > 1 and len(wave) > 1:
                 with ThreadPoolExecutor(max_workers=len(wave)) as ex:
@@ -301,6 +374,7 @@ class Graph:
         report["verified"] = sorted(ctx.verified)
         return (len(failed) == 0), report
 
+    # 单节点执行
     def _run_one(self, node, ctx, force):
         t0 = time.time()
 
@@ -347,6 +421,9 @@ class Graph:
             ctx.built.add(node.name)
         _log("  [%s] %s%s" % (node.name, node.desc or "",
                               "  [沙箱]" if node.sandbox else ""))
+        if ctx.dry:
+            _log("      [dry-run] " + " ".join(argv))
+            return True, "dry-run"
         if node.sandbox:
             rc, out, err, undeclared = _run_sandboxed(node, ctx, argv)
         else:
@@ -387,6 +464,7 @@ class Graph:
         _log("      ✓ %s  %.1fs" % (node.outputs[0] if node.outputs else node.name, dt))
         return True, "已执行"
 
+    # 渲染
     def to_dot(self):
         lines = ["digraph atbuild {", '  rankdir=LR;',
                  '  node [shape=box, fontname="Consolas"];']
@@ -400,7 +478,7 @@ class Graph:
         return "\n".join(lines)
 
     def levels(self):
-
+        """按依赖层级返回节点（用于文字版图渲染）"""
         depth = {}
 
         def d(name):
@@ -416,4 +494,3 @@ class Graph:
         for k, v in depth.items():
             out.setdefault(v, []).append(k)
         return out
-

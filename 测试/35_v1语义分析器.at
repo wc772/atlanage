@@ -1,8 +1,8 @@
 // 测试 v1.0 语义分析器
-引用.文件(../编译器/atl_ds.at);
-引用.文件(../编译器/atl_lexer.at);
-引用.文件(../编译器/atl_parser.at);
-引用.文件(../编译器/atl_semantic.at);
+引用.文件(../self-hosted/atl_ds.at);
+引用.文件(../self-hosted/atl_lexer.at);
+引用.文件(../self-hosted/atl_parser.at);
+引用.文件(../self-hosted/atl_semantic.at);
 
 类 语义测试 {
 公开:
@@ -18,7 +18,7 @@
         打印("decls.长度=" + decls.长度());
         sem_analyze(decls);
         设 i = 0;
-        循环(i < decls.长度()){
+        假如(i < decls.长度()){
             sem_dump(decls.获取(i), 0);
             i = i + 1;
         };
@@ -37,7 +37,7 @@
         打印("decls.长度=" + decls.长度());
         sem_analyze(decls);
         设 i = 0;
-        循环(i < decls.长度()){
+        假如(i < decls.长度()){
             sem_dump(decls.获取(i), 0);
             i = i + 1;
         };
@@ -56,7 +56,7 @@
         打印("decls.长度=" + decls.长度());
         sem_analyze(decls);
         设 i = 0;
-        循环(i < decls.长度()){
+        假如(i < decls.长度()){
             sem_dump(decls.获取(i), 0);
             i = i + 1;
         };
@@ -66,7 +66,7 @@
 
     声明 检查4(){
         打印("=== 语义检查4: 对象创建和方法调用 ===");
-        设 src = "创建 ArrayList:list;\nlist.添加(42);\n设 n = list.长度();";
+        设 src = "类 ArrayList{公开: 设 data 存在; 构造(){data=[];}; 声明 添加(x){data.添加(x);}; 声明 长度(){返回 data.个数();};};\n创建 ArrayList:list;\nlist.添加(42);\n设 n = list.长度();";
         创建 ArrayList:tokens;
         tokens = lex(src);
         创建 Parser:p(tokens);
@@ -75,7 +75,7 @@
         打印("decls.长度=" + decls.长度());
         sem_analyze(decls);
         设 i = 0;
-        循环(i < decls.长度()){
+        假如(i < decls.长度()){
             sem_dump(decls.获取(i), 0);
             i = i + 1;
         };

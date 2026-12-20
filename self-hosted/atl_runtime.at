@@ -1,0 +1,69 @@
+// 运行时对象布局和字段偏移校验。
+
+设 ATL_NULL = 0;
+设 ATL_BOOL = 1;
+设 ATL_INT = 2;
+设 ATL_FLOAT = 3;
+设 ATL_STRING = 4;
+设 ATL_LIST = 5;
+设 ATL_FUNC = 6;
+设 ATL_INSTANCE = 7;
+设 ATL_REF = 8;
+设 ATL_RAW = 9;             // 16B 盒：+8 = 裸指针/裸值
+设 ATL_ERROR = 10;          // 内联 24 B 对象（不是指针），字段 msg
+设 ATL_RESULT = 11;         // 字段 value, error
+设 ATL_TASK = 12;           // 字段 fn, handle, result
+设 ATL_CHAN = 13;           // 字段 cs, not_empty, not_full, buf[16], head, tail, count
+
+设 ATL_OBJ_SIZE = 16;       // 对象默认 16 B（POOL16）
+设 ATL_OBJ_SIZE_INLINE = 24;  // tag 6(ATL_FUNC) / 10(ATL_ERROR) 是 24 B 内联对象
+
+设 ATL_TAG_OFFSET = 0;
+设 ATL_VALUE_OFFSET = 8;
+设 ATL_LIST_ITEMS_OFFSET = 0;
+设 ATL_LIST_LEN_OFFSET = 8;
+设 ATL_LIST_CAP_OFFSET = 16;
+设 ATL_LIST_DATA_SIZE = 24;
+设 ATL_INST_FIELD_NAMES_OFFSET = 0;
+设 ATL_INST_FIELD_VALS_OFFSET = 8;
+设 ATL_INST_NFIELDS_OFFSET = 16;
+设 ATL_INST_CLSNAME_OFFSET = 24;
+设 ATL_INST_DATA_SIZE = 32;
+设 ATL_REF_SLOT_OFFSET = 0;
+设 ATL_REF_DATA_SIZE = 8;
+设 ATL_FUNC_ADDR_OFFSET = 8;
+设 ATL_FUNC_NAME_OFFSET = 16;
+
+设 ATL_HDR_SIZE = 16;               // 头部 16 B：payload = base + 16
+设 ATL_HDR_MAGIC = 0xC0A7C0A7;      // 分配头魔数（dword）
+设 ATL_HDR_MAGIC_OFFSET = -16;
+设 ATL_HDR_SIZE_OFFSET = -12;
+
+设 ATL_GC_BLOCK_UNIT = 1048576;     // rt_gc_nblocks 的计数单位 = 1 MB
+设 ATL_GC_COMMIT_STEP = 16;         // 每次 commit 推进 16 个 1MB 单位 = 16 MB
+设 ATL_GC_DEFAULT_CAP = 16384;      // 默认上限 16384 个 1MB 单位 = 16 GB
+设 ATL_GC_INIT_NBLOCKS = 16;        // 初始化即提交 16 MB
+
+设 ATL_BLKTAB_ENTRY = 32;
+设 ATL_BLKTAB_CAP = 32768;          // 32768 项（1048576 B = 32768 * 32）
+设 ATL_BLKTAB_START_OFFSET = 0;     // 表项 [+0] = start
+设 ATL_BLKTAB_END_OFFSET = 8;       // 表项 [+8] = end
+设 ATL_BLKTAB_USED_OFFSET = 16;
+设 ATL_BLKTAB_OWNER_OFFSET = 24;
+
+设 ATL_MASK_NWORDS_OFFSET = 0;     // mask[0] = nwords
+设 ATL_MASK_WORDS_OFFSET = 8;       // mask[1+wi] = 第 wi 个字（8 B 步长）
+设 ATL_MASK_WORD_BITS = 64;         // 每字 64 位
+设 ATL_MASK_SLOT_BASE = 8;          // 槽步长 8 B
+设 ATL_MASK_SLOT_ONE_BASED = 1;
+设 ATL_MASK_MAX_NWORDS = 4096;      // nwords 上限 4096（越界直接放弃扫描）
+
+设 ATL_MASK_TEXT_PREFIX = "__gc_mask_";      // text 出口掩码表名
+设 ATL_MASK_IR_PREFIX = "__gc_mask_ir_";     // IR 出口掩码表名
+设 ATL_MASK_ALL_ONES = "0xFFFFFFFFFFFFFFFF"; // 两个出口都发全 1（保守覆盖全部槽）
+设 ATL_MASK_NWORDS_ROUND = 64;               // nwords = ceil(slots / 64)
+
+//   表形如 `__ir_sf_<fname>: dq N, offs…, 0`（以 0 结尾）。
+设 ATL_SF_PREFIX = "__ir_sf_";              // 安全点根图数据表符号前缀
+设 ATL_SF_TERMINATOR = 0;                   // 表以 0 结尾（`dq N, offs…, 0`）
+设 ATL_IR_CURMAP = "__ir_gc_curmap";        // 当前根图槽（策略=1 时登记 rcx）

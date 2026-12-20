@@ -1,18 +1,6 @@
-# !/usr/bin/env python3
-# coding: utf-8
-"""
-AUI V3 规格用例运行器（测试先行，红/绿如实报告）
-
-与 run_tests_native.py 分开：
-  - 规格用例放在 测试/AUI3规格/，不进入现有 92 用例原生门禁；
-  - 本 runner 允许红：缺 API/未实现时报告 COMPILE/FAIL，不伪装通过；
-  - 功能转绿后再提升到 测试/ 顶层，纳入主门禁。
-
-用法：
-  python run_aui3_spec_tests.py
-  python run_aui3_spec_tests.py 100 101
-  python run_aui3_spec_tests.py --list
-"""
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""按用例中的期望输出、退出码和编译诊断检查 AUI3。"""
 import os
 import re
 import subprocess
@@ -31,6 +19,25 @@ EXPECT_ERR_RE = re.compile(r"^\s*//\s*期望错误\s*[:：]\s*(.*?)\s*$")
 EXPECT_EXIT_RE = re.compile(r"^\s*//\s*期望退出\s*[:：]\s*(-?\d+)\s*$")
 EXPECT_COMPILE_ERR_RE = re.compile(r"^\s*//\s*期望编译错误\s*[:：]\s*(.*?)\s*$")
 
+# 去 GDI 之后，文本靠产物自带的嵌入字体渲染，所以每个产物编完要补一次字体资源。
+# 子集字体（~200KB）与全字体渲染结果逐像素一致，避免 100+ 个产物各带 8MB。
+try:
+    sys.path.insert(0, os.path.join(ROOT, "工具"))
+    import embed_font as _ef
+except Exception:
+    _ef = None
+
+
+def embed_font_into(exe):
+    if _ef is None:
+        return
+    try:
+        font = _ef.ensure_subset()
+        _ef.embed(exe, [(font, "Noto Sans SC")])
+    except Exception as e:
+        print("  [embed] 字体嵌入失败（文本将不可见）: %s" % (e,))
+
+
 def cases():
     if not os.path.isdir(SPEC):
         return []
@@ -39,6 +46,7 @@ def cases():
         if f.endswith(".at"):
             out.append(os.path.join(SPEC, f))
     return out
+
 
 def expected_of(path):
     exp, err, code, comp_err = [], [], 0, []
@@ -61,6 +69,7 @@ def expected_of(path):
                 comp_err.append(m.group(1))
     return exp, err, code, comp_err
 
+
 def short_error(text, n=6):
     keep = []
     for line in text.splitlines():
@@ -72,6 +81,7 @@ def short_error(text, n=6):
         keep.append(line.rstrip())
     return "\n".join(keep[-n:])
 
+
 def main(argv):
     all_cases = cases()
     if not all_cases:
@@ -81,8 +91,23 @@ def main(argv):
         for c in all_cases:
             print(os.path.basename(c))
         return 0
-    flt = [a for a in argv if not a.startswith("-")]
+    # 编号范围和文件名分别筛选。
+    rng_val = None
+    if "--range" in argv:
+        k = argv.index("--range")
+        if k + 1 < len(argv):
+            rng_val = argv[k + 1]
+    flt = [a for a in argv if not a.startswith("-") and a != rng_val]
     sel = [c for c in all_cases if not flt or any(x in os.path.basename(c) for x in flt)]
+    # 编号范围和文件名分别筛选。
+    if rng_val is not None:
+        m = re.fullmatch(r"(\d+)[-:](\d+)", rng_val)
+        if not m:
+            print("--range 用法: --range 起-止（下标，含两端，0 起）")
+            return 2
+        lo, hi = int(m.group(1)), int(m.group(2))
+        sel = sel[lo:hi + 1]
+        print("[range] 第 %d..%d 例（共 %d）" % (lo, min(hi, len(all_cases) - 1), len(sel)))
 
     os.makedirs(LOG, exist_ok=True)
     results = []
@@ -99,6 +124,7 @@ def main(argv):
         print("=" * 78)
         print(f"[用例] {base}")
         exp, exp_err, exp_exit, comp_err = expected_of(src)
+        # 编译
         cp = subprocess.run(
             [CC, "-exe", os.path.relpath(src, ROOT), os.path.relpath(OBJ, ROOT)],
             cwd=ROOT, capture_output=True, text=True,
@@ -107,18 +133,19 @@ def main(argv):
         cerr = (cp.stdout or "") + "\n" + (cp.stderr or "")
         if not os.path.exists(exe):
             if comp_err and all(e in cerr for e in comp_err):
-                print(f" → PASS(负向编译) 期望错误: {len(comp_err)}")
+                print(f"  → PASS(负向编译) 期望错误: {len(comp_err)}")
                 results.append((base, "PASS", exp, exp_err, [], cerr, exp_exit))
             else:
-                print(" ❌ COMPILE 未产出 exe")
+                print("  ❌ COMPILE 未产出 exe")
                 print(short_error(cerr))
                 miss = [e for e in comp_err if e not in cerr]
                 results.append((base, "COMPILE", exp, exp_err, miss, cerr, exp_exit))
             continue
         if comp_err:
-            print(" ❌ 期望编译错误但编译器产出了 exe")
+            print("  ❌ 期望编译错误但编译器产出了 exe")
             results.append((base, "FAIL", exp, exp_err, comp_err, "", exp_exit))
             continue
+        embed_font_into(exe)
         # 运行（exe 目录用 ROOT：资源路径按工程根写）
         try:
             rp = subprocess.run(
@@ -126,7 +153,7 @@ def main(argv):
                 encoding="utf-8", errors="replace", timeout=30,
             )
         except subprocess.TimeoutExpired:
-            print(" ❌ TIMEOUT 30s")
+            print("  ❌ TIMEOUT 30s")
             results.append((base, "TIMEOUT", exp, exp_err, [], "", exp_exit))
             continue
         out = (rp.stdout or "") + "\n" + (rp.stderr or "")
@@ -138,13 +165,13 @@ def main(argv):
             status = "FAIL"
         else:
             status = "PASS"
-        print(f" → {status} exit={rp.returncode}/{exp_exit} 期望{len(exp)}+错误{len(exp_err)} 缺{len(missing)+len(missing_err)}")
+        print(f"  → {status} exit={rp.returncode}/{exp_exit} 期望{len(exp)}+错误{len(exp_err)} 缺{len(missing)+len(missing_err)}")
         for e in missing:
-            print(f" 缺: {e}")
+            print(f"    缺: {e}")
         for e in missing_err:
-            print(f" 缺错误: {e}")
+            print(f"    缺错误: {e}")
         for e in comp_err:
-            print(f" 缺编译错误: {e}")
+            print(f"    缺编译错误: {e}")
         if status != "PASS":
             print(short_error(out))
         results.append((base, status, exp, exp_err, missing + missing_err + comp_err, out, exp_exit))
@@ -173,6 +200,7 @@ def main(argv):
             fh.write("\n```\n" + short_error(out, 20) + "\n```\n\n")
     print(f"汇总: {md}")
     return 0 if not results or all(r[1] == "PASS" for r in results) else 1
+
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

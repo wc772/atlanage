@@ -1,3 +1,5 @@
+# OpenGL 支持包清单（行级 key: value）
+# 依赖: 编译器内置 GL.* 模块 + 链接 atl_gl.obj（GPU 渲染后端, 图形方案 §九）
 包名: OpenGL
 版本: 1.0.0
 入口: 入口.at

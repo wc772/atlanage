@@ -1,0 +1,53 @@
+引用.文件(../../../self-hosted/atl_ds.at);
+引用.文件(../../../self-hosted/atl_ir.at);
+
+// A diamond whose condition jumps over a block. The second successor is
+// explicit, not the syntactically next block. Both arms define the same vreg.
+创建 IrFunc:f;
+f.name = "diamond";
+f.入口参数数 =1;
+f.nvregs =2;
+f.建块(); f.建块(); f.建块(); f.建块();
+ir发跳转(f,0, "jz",0,2);
+ir发跳转(f,0, "jmp", IR_NONE,3);
+ir发常量(f,2,1,11);
+ir发跳转(f,2, "jmp", IR_NONE,1);
+ir发常量(f,3,1,22);
+ir发跳转(f,3, "jmp", IR_NONE,1);
+ir发返回(f,1,1);
+设 succ = f.后继表();
+打印("edges=" + succ[0].长度());
+设 s = f.SSA构造();
+打印("phi=" + s[0]);
+设 ok = f.SSA校验();
+打印("valid=" + ok.长度());
+如果(s[0] ==1){
+设 phi = f.blocks[1][0];
+设 keep = phi.roots[0];
+ phi.roots[0] = phi.roots[1];
+设 bad = f.SSA校验();
+ 如果(bad.长度() >0){ 打印("duplicate-edge"); };
+ phi.roots[0] = [keep[0], phi.roots[1][1]];
+设 wrong = f.SSA校验();
+ 如果(wrong.长度() >0){ 打印("wrong-dominance"); };
+};
+
+创建 IrFunc:g;
+g.name = "undefined-local";
+g.入口参数数 =0;
+g.nvregs =1;
+g.建块();
+ir发返回(g,0,0);
+设 missing = g.SSA校验();
+如果(missing.长度() >0){ 打印("undefined"); };
+
+创建 IrFunc:h;
+h.name = "store";
+h.入口参数数 =2;
+h.nvregs =2;
+h.建块();
+ir发立即(h,0, "store",0,1,8);
+ir发返回(h,0,0);
+h.SSA构造();
+设 stored = h.SSA校验();
+打印("store=" + h.nvregs + "/" + stored.长度());

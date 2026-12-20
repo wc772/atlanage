@@ -1,4 +1,4 @@
-// Phase 1 手动代理转发夹具：把 ATAddFwd 转发到 atbasic.dll!ATAdd。
+// 手动代理转发夹具：把 ATAddFwd 转发到 atbasic.dll!ATAdd。
 导出转发("ATAddFwd", "atbasic.dll!ATAdd");
 
 // 保持至少一个真实声明，满足现有 parser 的“空程序”检查。

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-
+# -*- coding: utf-8 -*-
+"""扫描 PE32+ 原 DLL 的导出表，输出 AT 的 导出转发 声明。"""
 import os
 import struct
 import sys
+
 
 def main():
     if len(sys.argv) != 2:
@@ -63,6 +65,7 @@ def main():
             continue
         print('导出转发(序号=%d, "%s!#%d");' % (ordv, dllbase, ordv))
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

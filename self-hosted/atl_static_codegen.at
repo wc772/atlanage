@@ -1,0 +1,390 @@
+// 静态槽只保存数值。通用调用、引用和动态赋值在边界上转换一次。
+声明 text_static_local(off,ctx){
+    如果(off!=0 && off==ctx.loop_counter_off){ 返回值 "r12"; };
+    如果(off!=0 && off==g_promo_off){ 返回值 "r13"; };
+    返回值 "[rbp + "+off+"]";
+};
+声明 text_static_slot(v,ctx){
+    如果(v==空 || v.type!=AST_VAR || v.sem==空 || v.storage_type==0 || v.storage_type==4){ 返回值 ""; };
+    如果(v.sem.kind==SN_GLOBAL && sem_raw_global(v.sem.offset)>0){
+        返回值 "["+sem_global_raw_label(v.sem.offset)+"]";
+    };
+    如果(v.sem.kind==SN_LOCAL){
+        设 l=gen_find_local(ctx.func,v.sval);
+        如果(l!=空 && (l.type_kind==T_INT || l.type_kind==T_FLOAT)){
+            返回值 text_static_local(l.offset,ctx);
+        };
+    };
+    返回值 "";
+};
+声明 text_static_box(kind){
+    emit("    sub rsp, 32");
+    如果(kind==3){
+        emit("    movq xmm0, rcx");
+        emit("    call atl_float");
+    }否则{ emit("    call atl_int"); };
+    emit("    add rsp, 32");
+    返回值 0;
+};
+声明 text_static_fp_op(op){
+    如果(op==TOK_PLUS){ 返回值 "addsd"; };
+    如果(op==TOK_MINUS){ 返回值 "subsd"; };
+    如果(op==TOK_STAR){ 返回值 "mulsd"; };
+    如果(op==TOK_SLASH){ 返回值 "divsd"; };
+    返回值 "";
+};
+声明 text_static_op(op){
+    如果(op==TOK_PLUSEQ){ 返回值 TOK_PLUS; };
+    如果(op==TOK_MINUSEQ){ 返回值 TOK_MINUS; };
+    如果(op==TOK_STAREQ){ 返回值 TOK_STAR; };
+    如果(op==TOK_SLASHEQ){ 返回值 TOK_SLASH; };
+    如果(op==TOK_PERCENTEQ){ 返回值 TOK_PERCENT; };
+    如果(op==TOK_ANDEQ){ 返回值 TOK_AMP; };
+    如果(op==TOK_BOREQ){ 返回值 TOK_BOR; };
+    如果(op==TOK_BXOREQ){ 返回值 TOK_BXOR; };
+    如果(op==TOK_SHLEQ){ 返回值 TOK_SHL; };
+    如果(op==TOK_SHREQ){ 返回值 TOK_SHR; };
+    返回值 0;
+};
+声明 text_static_type(e){
+    如果(e==空){ 返回值 0; };
+    如果(e.type==AST_LITERAL){
+        如果(e.op==LIT_INT){ 返回值 T_INT; };
+        如果(e.op==LIT_FLOAT){ 返回值 T_FLOAT; };
+        返回值 0;
+    };
+    如果(e.sem!=空){
+        如果(e.sem.type_kind==T_INT || e.sem.type_kind==5){ 返回值 T_INT; };
+        如果(e.sem.type_kind==T_FLOAT || e.sem.type_kind==T_F32){ 返回值 T_FLOAT; };
+    };
+    返回值 0;
+};
+声明 text_static_fits(kind,e){
+    如果(e==空){ 返回值 0; };
+    设 lim=sem_static_limit(kind);
+    如果(e.type==AST_BINARY && e.op==TOK_AMP && e.rhs.type==AST_LITERAL &&
+       e.rhs.op==LIT_INT && e.rhs.ival>=0 && e.rhs.ival<lim){ 返回值 1; };
+    设 fact=sem_static_fact(e);
+    返回值 fact!=空 && fact[1] && fact[2]>=-lim && fact[3]<lim;
+};
+声明 text_static_overflow(n){
+    // 两个有符号 32 位以内的操作数做加减乘一定放得进 64 位临时寄存器。
+    如果((n.lhs.storage_type>=16 || n.rhs.storage_type>=16) &&
+       text_static_fits(32,n.lhs) && text_static_fits(32,n.rhs)){ 返回值 0; };
+    emit("    jo rt_panic_overflow");
+    返回值 0;
+};
+声明 text_static_compare(n,ctx,label){
+    如果(text_static_type(n.lhs)==0 || text_static_type(n.rhs)==0){ 返回值 0; };
+    设 jump="";
+    如果(n.op==TOK_EQ){ jump="jne"; }
+    又如果(n.op==TOK_NE){ jump="je"; }
+    又如果(n.op==TOK_LT){ jump="jae"; }
+    又如果(n.op==TOK_LE){ jump="ja"; }
+    又如果(n.op==TOK_GT){ jump="jbe"; }
+    又如果(n.op==TOK_GE){ jump="jb"; }
+    否则{ 返回值 0; };
+    gen_float_value(n.lhs,ctx);
+    设 t=temp_alloc(ctx);
+    emit("    movsd [rbp + "+t+"], xmm0");
+    gen_float_value(n.rhs,ctx);
+    emit("    movsd xmm1, [rbp + "+t+"]");
+    temp_free(ctx,1);
+    emit("    comisd xmm1, xmm0");
+    // 无序时只有 != 为真。
+    如果(n.op==TOK_NE){
+        设 unordered=new_label();
+        emit("    jp __atl_L"+unordered);
+        emit("    je __atl_L"+label);
+        emit("__atl_L"+unordered+":");
+    }否则{
+        emit("    jp __atl_L"+label);
+        emit("    "+jump+" __atl_L"+label);
+    };
+    返回值 1;
+};
+声明 text_static_pure(e){
+    如果(e==空){ 返回值 0; };
+    如果(e.type==AST_LITERAL || e.type==AST_VAR){ 返回值 1; };
+    如果(e.type==AST_BINARY){ 返回值 text_static_pure(e.lhs) && text_static_pure(e.rhs); };
+    如果(e.type==AST_INDEX){ 返回值 text_static_pure(e.obj) && text_static_pure(e.index); };
+    返回值 e.type==AST_UNARY && e.op==TOK_MINUS && text_static_pure(e.operand);
+};
+声明 text_static_step(n,ctx){
+    设 step=n.loop_step;
+    如果(step.storage_type<16 || step.type!=AST_UNARY || step.op!=TOK_INC ||
+       ctx.loop_counter_off==0 || step.operand.sem==空 || step.operand.sem.offset!=ctx.loop_counter_off ||
+       n.loop_cond==空 || n.loop_cond.op!=TOK_LT || n.loop_body.children==空 ||
+       !text_static_fits(step.storage_type,n.loop_cond.rhs)){ 返回值 0; };
+    设 i=0;
+    假如(i<n.loop_body.children.长度()){
+        设 st=n.loop_body.children.获取(i);
+        如果(st.type!=AST_ASSIGN || !text_static_pure(st.rhs) || !text_static_pure(st.lhs) ||
+           (st.lhs.type==AST_VAR && st.lhs.sval==step.operand.sval)){ 返回值 0; };
+        i++;
+    };
+    返回值 1;
+};
+// 先检查临时结果，再提交，保证异常处理能看到最后一次成功写入的值。
+声明 text_static_check(kind,e){
+    如果(text_static_fits(kind,e)){ 返回值 0; };
+    设 ok=new_label();
+    如果(kind==16){
+        emit("    mov rcx, rax");
+        emit("    shl rcx, 48");
+        emit("    sar rcx, 48");
+    }否则{
+        emit("    movsxd rcx, eax");
+    };
+    emit("    cmp rcx, rax  ; static i"+kind+" range");
+    emit("    je __atl_L"+ok);
+    emit("    extern atl_static_error");
+    emit("    sub rsp, 32");
+    emit("    call atl_static_error");
+    emit("    add rsp, 32");
+    emit("__atl_L"+ok+":");
+    返回值 0;
+};
+声明 text_static_write(kind,e,slot,ctx){
+    设 src=text_static_type(e);
+    如果(kind>=16 && src==T_INT){
+        gen_int_value(e,ctx);
+        text_static_check(kind,e);
+        emit("    mov "+slot+", rax  ; static i"+kind);
+    }又如果(kind==3 && (src==T_INT || src==T_FLOAT)){
+        如果(src==T_INT){
+            gen_int_value(e,ctx);
+            emit("    cvtsi2sd xmm0, rax");
+        }否则{ gen_float_value(e,ctx); };
+        emit("    movq "+slot+", xmm0  ; static f64");
+    }否则{
+        gen_expr(e,ctx);
+        cg_validate_store(kind);
+        emit("    mov rax, [rax + 8]");
+        emit("    mov "+slot+", rax  ; checked numeric payload");
+    };
+    返回值 0;
+};
+声明 text_static_assign(n,ctx){
+    设 slot=text_static_slot(n.lhs,ctx);
+    如果(slot==""){ 返回值 0; };
+    设 rhs=n.rhs;
+    如果(n.op!=TOK_ASSIGN){
+        设 op=text_static_op(n.op);
+        设 k=text_static_type(rhs);
+        如果(op==0 || k==0 || (n.storage_type>=16 && k!=T_INT)){ 返回值 0; };
+        如果(n.storage_type==3 && text_static_fp_op(op)==""){ 返回值 0; };
+        创建 ASTNode:expr(AST_BINARY,n.line,n.col);
+        expr.op=op; expr.lhs=n.lhs; expr.rhs=rhs;
+        创建 SemNode:info(0);
+        info.type_kind=T_INT;
+        如果(n.storage_type==3){ info.type_kind=T_FLOAT; };
+        expr.sem=info;
+        rhs=expr;
+    };
+    text_static_write(n.storage_type,rhs,slot,ctx);
+    返回值 1;
+};
+声明 text_static_inc(n,ctx,want_value){
+    如果(n.storage_type==0 || (n.op!=TOK_INC && n.op!=TOK_DEC)){ 返回值 0; };
+    设 slot=text_static_slot(n.operand,ctx);
+    如果(slot==""){ 返回值 0; };
+    如果(n.storage_type==3){
+        emit("    movsd xmm0, "+slot);
+        如果(want_value && !n.is_prefix){ emit("    movq rcx, xmm0"); };
+        设 instr="addsd";
+        如果(n.op==TOK_DEC){ instr="subsd"; };
+        emit("    "+instr+" xmm0, [__atl_fp_"+add_fplit(1.0)+"]");
+        emit("    movq "+slot+", xmm0");
+        如果(want_value && n.is_prefix){ emit("    movq rcx, xmm0"); };
+    }否则{
+        emit("    mov rax, "+slot);
+        如果(want_value && !n.is_prefix){ emit("    mov rdx, rax"); };
+        如果(n.op==TOK_INC){ emit("    inc rax"); }否则{ emit("    dec rax"); };
+        text_static_check(n.storage_type,空);
+        emit("    mov "+slot+", rax");
+        如果(want_value){
+            如果(n.is_prefix){ emit("    mov rcx, rax"); }否则{ emit("    mov rcx, rdx"); };
+        };
+    };
+    如果(want_value==1){ text_static_box(n.storage_type); }
+    又如果(want_value==2){
+        如果(n.storage_type==3){ emit("    movq xmm0, rcx"); }
+        否则{ emit("    mov rax, rcx"); };
+    };
+    返回值 1;
+};
+
+// 只接受同一槽的无副作用更新。其它语句、跳转、别名和跨迭代依赖保留原循环。
+声明 text_static_lane(st,ctr,ctx){
+    如果(st.type!=AST_ASSIGN || st.storage_type==0 || st.lhs.type!=AST_VAR ||
+       st.lhs.sem==空 || st.lhs.sem.kind!=SN_LOCAL || st.lhs.sem.offset==ctr){ 返回值 空; };
+    设 slot=text_static_slot(st.lhs,ctx);
+    如果(slot==""){ 返回值 空; };
+    设 op=text_static_op(st.op),rhs=st.rhs;
+    如果(st.op==TOK_ASSIGN){
+        如果(rhs.type!=AST_BINARY || rhs.lhs.type!=AST_VAR || rhs.lhs.sval!=st.lhs.sval){ 返回值 空; };
+        op=rhs.op; rhs=rhs.rhs;
+    };
+    如果(st.storage_type==3){
+        如果(text_static_fp_op(op)=="" || rhs.type!=AST_LITERAL || (rhs.op!=LIT_INT && rhs.op!=LIT_FLOAT)){ 返回值 空; };
+    }又如果(op!=TOK_PLUS){ 返回值 空; };
+    返回值 [slot,op,rhs,st.storage_type];
+};
+声明 text_static_fp_loop(a,b,count){
+    设 instr=text_static_fp_op(a[1]);
+    emit("    movsd xmm2, "+a[0]+"  ; static f64 accumulator");
+    gen_float_value(a[2],空);
+    emit("    movapd xmm3, xmm0");
+    如果(b!=空){
+        emit("    movsd xmm0, "+b[0]);
+        emit("    unpcklpd xmm2, xmm0");
+        gen_float_value(b[2],空);
+        emit("    unpcklpd xmm3, xmm0");
+        instr=instr.子字符串(0,3)+"pd";
+    };
+    设 start=new_label();
+    emit("    mov rcx, "+count);
+    emit("__atl_L"+start+":");
+    emit("    "+instr+" xmm2, xmm3");
+    emit("    dec rcx");
+    emit("    jnz __atl_L"+start);
+    emit("    movsd "+a[0]+", xmm2");
+    如果(b!=空){
+        emit("    unpckhpd xmm2, xmm2");
+        emit("    movsd "+b[0]+", xmm2");
+    };
+    返回值 0;
+};
+声明 text_static_bound(bound,slow,width){
+    emit("    mov r8, "+bound+"  ; invariant static bound");
+    emit("    cmp r8, 8");
+    emit("    jl __atl_L"+slow);
+    如果(width==16){
+        emit("    cmp r8, 32767");
+        emit("    jg __atl_L"+slow);
+    };
+    返回值 0;
+};
+// 非负整数加法在整段安全时可结合。入口判定失败时必须逐项执行，保留出错的下标和部分和。
+声明 text_static_int_loop(a,ctr,count,exit_slot,bound,width){
+    设 rhs=a[2],mask=-1;
+    如果(rhs.type==AST_BINARY && rhs.op==TOK_AMP && rhs.rhs.type==AST_LITERAL &&
+       rhs.rhs.op==LIT_INT && rhs.rhs.ival>=0 && rhs.rhs.ival<=2147483647){
+        mask=rhs.rhs.ival;
+        rhs=rhs.lhs;
+    };
+    如果(rhs.type!=AST_VAR || rhs.sem==空 || rhs.sem.kind!=SN_LOCAL || rhs.sem.offset!=ctr){ 返回值 0; };
+    设 limit=sem_static_limit(a[3]);
+    设 slow=new_label(),done=new_label(),start=new_label();
+    如果(bound!=""){
+        text_static_bound(bound,slow,width);
+        emit("    mov rax, "+a[0]);
+        emit("    mov rcx, r8");
+        如果(mask>=0){ emit("    mov rdx, "+mask); }
+        否则{ emit("    mov rdx, r8"); emit("    dec rdx"); };
+        emit("    imul rcx, rdx");
+        如果(mask<0){ emit("    shr rcx, 1"); };
+        emit("    add rcx, rax");
+        emit("    cmp rcx, "+(limit-1)+"  ; static reduction bound");
+        emit("    jg __atl_L"+slow);
+    }否则{
+        设 upper=count*(count-1)/2;
+        如果(mask>=0 && count*mask<upper){ upper=count*mask; };
+        如果(upper>=limit*2){ 返回值 0; };
+        emit("    mov rax, "+a[0]);
+        emit("    cmp rax, "+(limit-1-upper)+"  ; static reduction bound");
+        emit("    jg __atl_L"+slow);
+    };
+    emit("    xorpd xmm0, xmm0");
+    emit("    xorpd xmm1, xmm1");
+    emit("    mov rcx, 1");
+    emit("    movq xmm2, rcx");
+    emit("    unpcklpd xmm1, xmm2  ; indices 0,1");
+    emit("    mov rcx, 2");
+    emit("    movq xmm2, rcx");
+    emit("    unpcklpd xmm2, xmm2");
+    如果(mask>=0){
+        emit("    mov rcx, "+mask);
+        emit("    movq xmm3, rcx");
+        emit("    unpcklpd xmm3, xmm3");
+    };
+    如果(bound!=""){ emit("    mov rcx, r8"); emit("    shr rcx, 1"); }
+    否则{ emit("    mov rcx, "+(count/2)); };
+    emit("__atl_L"+start+":");
+    如果(mask>=0){
+        emit("    movapd xmm4, xmm1");
+        emit("    pand xmm4, xmm3");
+        emit("    paddq xmm0, xmm4");
+    }否则{ emit("    paddq xmm0, xmm1"); };
+    emit("    paddq xmm1, xmm2");
+    emit("    dec rcx");
+    emit("    jnz __atl_L"+start);
+    emit("    movq rcx, xmm0");
+    emit("    add rax, rcx");
+    emit("    unpckhpd xmm0, xmm0");
+    emit("    movq rcx, xmm0");
+    emit("    add rax, rcx");
+    如果(bound!=""){
+        设 even=new_label();
+        emit("    mov rcx, r8");
+        emit("    and rcx, 1");
+        emit("    jz __atl_L"+even);
+        emit("    mov rcx, r8");
+        emit("    dec rcx");
+        如果(mask>=0){ emit("    and rcx, "+mask); };
+        emit("    add rax, rcx  ; scalar tail");
+        emit("__atl_L"+even+":");
+    }又如果(count%2){ emit("    add rax, "+((count-1)&mask)+"  ; scalar tail"); };
+    emit("    mov "+a[0]+", rax");
+    如果(bound!=""){ emit("    mov "+exit_slot+", r8"); }
+    否则{ emit("    mov qword "+exit_slot+", "+count); };
+    emit("    jmp __atl_L"+done);
+    emit("__atl_L"+slow+":");
+    返回值 done;
+};
+声明 text_static_loop(n,ctx){
+    如果(n.loop_kind!=LOOP_CFOR || ctx.func==空 || ctx.loop_counter_off!=0 || g_promo_off!=0 ||
+       n.loop_init==空 || n.loop_init.type!=AST_VARDECL || n.loop_init.var_names.长度()!=1 ||
+       n.loop_step==空 || n.loop_step.type!=AST_UNARY || n.loop_step.op!=TOK_INC ||
+       n.loop_step.operand.type!=AST_VAR || n.loop_cond==空 || n.loop_cond.type!=AST_BINARY ||
+       n.loop_cond.op!=TOK_LT || n.loop_cond.lhs.type!=AST_VAR ||
+       n.loop_body==空 || n.loop_body.children==空){ 返回值 0; };
+    设 body=n.loop_body.children;
+    如果(body.长度()<1 || body.长度()>2 || body.获取(0).storage_type==0){ 返回值 0; };
+    设 init=n.loop_init.var_inits.获取(0),idx=n.loop_init.var_names.获取(0);
+    如果(init==空 || init.type!=AST_LITERAL || init.op!=LIT_INT || init.ival!=0 ||
+       idx!=n.loop_cond.lhs.sval || idx!=n.loop_step.operand.sval){ 返回值 0; };
+    设 end_expr=n.loop_cond.rhs,width=n.loop_step.storage_type,count=0,bound="";
+    如果(end_expr.type==AST_LITERAL && end_expr.op==LIT_INT){
+        count=end_expr.ival;
+        如果(count<8 || count>=sem_static_limit(width)){ 返回值 0; };
+    }又如果(end_expr.type==AST_VAR && end_expr.storage_type>=16 && end_expr.sem!=空 && end_expr.sem.kind==SN_LOCAL){
+        bound=text_static_slot(end_expr,ctx);
+        如果(bound=="" || end_expr.sval==idx){ 返回值 0; };
+    }否则{ 返回值 0; };
+    设 local=gen_find_local(ctx.func,idx);
+    如果(local==空 || local.type_kind!=T_INT || local.offset==0 || local.address_taken){ 返回值 0; };
+    设 slot=text_static_local(local.offset,ctx);
+    设 first=text_static_lane(body.获取(0),local.offset,ctx);
+    如果(first==空 || first[0]==bound){ 返回值 0; };
+    如果(first[3]>=16 && body.长度()==1){ 返回值 text_static_int_loop(first,local.offset,count,slot,bound,width); };
+    如果(first[3]!=3){ 返回值 0; };
+    设 second=空;
+    如果(body.长度()==2){
+        second=text_static_lane(body.获取(1),local.offset,ctx);
+        如果(second==空 || second[3]!=3 || second[1]!=first[1] || second[0]==first[0]){ 返回值 0; };
+    };
+    如果(bound!=""){
+        设 slow=new_label(),done=new_label();
+        text_static_bound(bound,slow,width);
+        text_static_fp_loop(first,second,"r8");
+        emit("    mov "+slot+", r8");
+        emit("    jmp __atl_L"+done);
+        emit("__atl_L"+slow+":");
+        返回值 done;
+    };
+    text_static_fp_loop(first,second,count);
+    emit("    mov qword "+slot+", "+count);
+    返回值 -1;
+};

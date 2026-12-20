@@ -1,5 +1,4 @@
-// 122_DPI与穿透 — 真实窗口 DPI/hwnd/alpha 命中（headless 像素诊断）
-// 规格: §3.8 §5.3 §5.4
+// 真实窗口 DPI/hwnd/alpha 命中（headless 像素诊断）
 // 期望: 句柄>0=true
 // 期望: DPI>0=true
 // 期望: 信息含hwnd=true

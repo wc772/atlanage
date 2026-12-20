@@ -12,15 +12,8 @@
 // 期望: 已解压 2 个条目 → p_out
 // 期望: 回解清单含包名=1
 // 期望: 回解入口含=1
-// 测试: 包管理 缺口批3（deflate 解压 + publish 打包闭环）
-// 夹具: 测试/夹具/stored.zip + deflate.zip（python zipfile 预生成, 提交入库;
-// 独立于 测试/包/——避免 atp搜索 遍历到二进制文件）。zip 内 deflate = raw deflate
-// （无 zlib 头, CPython zipfile wbits=-15）: 固定哈夫曼 + LZ77 + stored 块。
 // publish = atp打包 stored zip（CRC32 表循环）→ atp解压 解回比对（全本地闭环）。
-// 注意: 字节读取 返回值是 T_UNKNOWN——方法调用(.长度/.字节/.字节子串)动态分派
-// 不可靠（坑6）——验证一律经 T_STR 引子中转（atp文本含行/atp行数/atp清单取值）;
 // 二进制大小验证用 打开文件+文件大小。文件名含中文 → atp拼名 UTF-8 解码。
-// 隔离: 系统.切换目录 到 _73atp_tmp（与 _69atp_tmp 同类, 已入 .gitignore）。
 
 引用.模块导入("../工具/atp/atp.at");
 

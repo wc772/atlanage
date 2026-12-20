@@ -1,0 +1,11 @@
+{
+  "name": "AUI Liquid Glass",
+  "entry": "06_液态玻璃.at",
+  "version": "1.5.0.0",
+  "output": "../../release/AUI-Studio-1.5/AUI-Glass.exe",
+  "subsystem": "gui",
+  "icon": "工作台/AUI.ico",
+  "fonts": [
+    { "file": "../../third_party/fonts/NotoSansSC-Regular.otf", "family": "Noto Sans SC" }
+  ]
+}
