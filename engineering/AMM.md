@@ -58,3 +58,14 @@ python -B -X utf8 engineering/guarded.py --limit-mib 640 --timeout 360 -- python
 ```
 
 `--sustain-batches` 指定每个任务的批次数，范围为 1 至 4096。
+
+`amm_gate.py` 也会检查 `atl_rt.obj` 中分配锁和原子计数器的对齐。自举和应用运行时都要保留 8 字节对齐，避免一次原子操作跨越两条缓存行。
+
+在项目根目录测量 1 万个字符串键的插入和查找耗时：
+
+```powershell
+.\AT-V2.exe -exe perf_test/_calib_dict.at
+.\perf_test\_calib_dict.exe
+```
+
+`INSERT_US` 和 `LOOKUP_US` 的单位为微秒，`HITS` 应为 `10000`。更换运行时后重新编译测试程序。

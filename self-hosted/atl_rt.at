@@ -8637,7 +8637,8 @@
     汇编("rt_gc_pending: resq 1");    // STW: 1=GC 请求中, 工作线程见标志停(卡片入口/函数入口安全点)
     汇编("global rt_gc_need_collect");   // 必须导出：编译产物由 IR 发射器直接读它
     汇编("rt_gc_need_collect: resq 1");
-    汇编("rt_gc_initiator_tid: resd 1"); // STW: 发起线程 id(发起者不停)
+    // 线程 ID 用低 32 位。保留完整的 8 字节槽，使后面的原子计数器和分配锁自然对齐。
+    汇编("rt_gc_initiator_tid: resq 1");
     汇编("rt_gc_in_at: resq 1");      // STW: 正在执行任务卡 AT 代码的工作线程数(不含已停)
     汇编("rt_gc_alloc_lock: resq 1");  // 分配器慢路径自旋锁(空闲链弹出/块提交; 快路径用 cmpxchg 无锁)
     汇编("rt_gc_big_lock: resq 1");
@@ -14529,7 +14530,7 @@
     汇编("; g_argc/g_argv 本地定义: atlc codegen 无条件生成 extern g_argc/g_argv");
     汇编("global g_argc");
     汇编("global g_argv");
-    汇编("g_argc: resd 1");
+    汇编("g_argc: resq 1"); // 低 32 位为参数个数，后续指针和原子链表头按 8 字节对齐。
     汇编("g_argv: resq 1");
     汇编("global g_main_tid");       // 接管 runtime.c 的 g_main_tid(链接 first-wins)
     汇编("g_main_tid: resq 1");      // DWORD 语义; atl_pool_alloc 读 8B → 8B 槽

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -198,12 +199,39 @@ def exercise(cc, case, folder, row, *, pro=False, repeat=1):
 	row['ok'] = True
 
 
+def check_atomic_alignment(runtime):
+	"""AT 链接器按 16 字节合并各模块的 .bss，64 位原子量的节内偏移须为 8 的倍数。"""
+	required = {b'rt_gc_bump', b'rt_gc_in_at', b'rt_gc_alloc_lock', b'rt_gc_big_lock',
+				b'rt_gc_collect_lock', b'rt_tlab_taken', b'rt_gc_aux_head'}
+	data = runtime.read_bytes()
+	table, count = struct.unpack_from('<II', data, 8)
+	strings = table + count * 18
+	if not table or strings + 4 > len(data):
+		raise ValueError('invalid runtime COFF symbol table')
+	pos = table
+	while pos < strings:
+		name, offset, section, _, _, aux = struct.unpack_from('<8sIhHBB', data, pos)
+		pos += 18 * (1 + aux)
+		if name[:4] == b'\0' * 4:
+			start = strings + int.from_bytes(name[4:], 'little')
+			name = data[start:data.index(b'\0', start)]
+		else:
+			name = name.rstrip(b'\0')
+		if name in required:
+			if section <= 0 or offset % 8:
+				raise ValueError(f'{name.decode()}: unaligned atomic at offset {offset:#x}')
+			required.remove(name)
+	if required:
+		raise ValueError(f'missing runtime atomics: {sorted(required)}')
+
+
 def gate(cc, parent, repeat=1, sustain_batches=None):
 	if not 1 <= repeat <= 100:
 		raise ValueError('repeat must be in [1, 100]')
 	cases = CASES if sustain_batches is None else (sustained(sustain_batches),)
 	cc = cc.resolve(strict=True)
 	runtime = cc.with_name('atl_rt.obj')
+	check_atomic_alignment(runtime)
 	parent = parent.resolve()
 	if parent.is_relative_to(ROOT):
 		raise ValueError('--out must be outside the workspace')
