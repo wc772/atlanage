@@ -716,7 +716,22 @@ i = i + 1;
 如果(e == 空){ 返回值 0; };
 创建 ASTNode:x;
 x = e;
-如果(x.type == AST_VAR && x.sval == name){ 返回值 1; };
+如果(x.type == AST_VAR){
+如果(x.sval == name){ 返回值 1; };
+返回值 0;
+};
+如果(x.type == AST_LITERAL){ 返回值 0; };
+如果(x.type == AST_NEW || x.type == AST_LIST_LIT){
+设 items = x.new_args;
+如果(x.type == AST_LIST_LIT){ items = x.children; };
+如果(items == 空){ 返回值 0; };
+设 k = 0;
+假如(k < items.长度()){
+如果(str_acc_mentions(items.获取(k), name) == 1){ 返回值 1; };
+k = k + 1;
+};
+返回值 0;
+};
 如果(x.type == AST_BINARY){
 如果(str_acc_mentions(x.lhs, name) == 1){ 返回值 1; };
 如果(x.rhs != 空 && str_acc_mentions(x.rhs, name) == 1){ 返回值 1; };
@@ -725,7 +740,8 @@ x = e;
 如果(x.type == AST_UNARY){
 返回值 str_acc_mentions(x.operand, name);
 };
-如果(x.type == AST_CALL || x.type == AST_METHODCALL || x.type == AST_HOOKCALL){
+如果(x.type == AST_CALL || x.type == AST_METHODCALL || x.type == AST_HOOKCALL || x.type == AST_MODCALL){
+如果(x.block_arg != 空 || x.second_args != 空 || x.named_args != 空){ 返回值 1; };
 如果(x.obj != 空 && str_acc_mentions(x.obj, name) == 1){ 返回值 1; };
 如果(x.args != 空){
 设 i = 0;
@@ -744,7 +760,7 @@ i = i + 1;
 如果(x.type == AST_MEMBER){
 返回值 str_acc_mentions(x.obj, name);
 };
-返回值 0;
+返回值 1;
 };
 声明 str_acc_escape_expr(e, name){
 如果(e == 空){ 返回值 0; };
@@ -753,6 +769,8 @@ x = e;
 如果(x.type == AST_VAR || x.type == AST_LITERAL){
 返回值 0;
 };
+// 构造函数可保存传入的字符串，无关的构造参数不影响原地追加。
+如果(x.type == AST_NEW || x.type == AST_LIST_LIT){ 返回值 str_acc_mentions(x, name); };
 如果(x.type == AST_BINARY){
 如果(str_acc_escape_expr(x.lhs, name) == 1){ 返回值 1; };
 如果(x.rhs != 空 && str_acc_escape_expr(x.rhs, name) == 1){ 返回值 1; };
@@ -764,26 +782,15 @@ x = e;
 };
 返回值 str_acc_escape_expr(x.operand, name);
 };
-如果(x.type == AST_METHODCALL){
+如果(x.type == AST_METHODCALL || x.type == AST_CALL || x.type == AST_HOOKCALL){
+如果(x.block_arg != 空 || x.second_args != 空 || x.named_args != 空){ 返回值 1; };
 如果(x.obj != 空 && str_acc_escape_expr(x.obj, name) == 1){ 返回值 1; };
 如果(x.args != 空){
 设 i = 0;
 假如(i < x.args.长度()){
-创建 ASTNode:argm;
-argm = x.args.获取(i);
-如果(argm != 空 && argm.type == AST_VAR && argm.sval == name){ 返回值 1; };
-i = i + 1;
-};
-};
-返回值 0;
-};
-如果(x.type == AST_CALL || x.type == AST_HOOKCALL){
-如果(x.args != 空){
-设 i = 0;
-假如(i < x.args.长度()){
-创建 ASTNode:argc;
-argc = x.args.获取(i);
-如果(argc != 空 && argc.type == AST_VAR && argc.sval == name){ 返回值 1; };
+设 arg = x.args.获取(i);
+如果(arg != 空 && arg.type == AST_VAR && arg.sval == name){ 返回值 1; };
+如果(str_acc_escape_expr(arg, name) == 1){ 返回值 1; };
 i = i + 1;
 };
 };
@@ -821,6 +828,7 @@ rr.lhs != 空 && rr.lhs.type == AST_VAR && rr.lhs.sval == name){
 返回值 1;
 };
 如果(str_acc_escape_expr(st.lhs, name) == 1){ 返回值 0; };
+如果(st.rhs != 空 && st.rhs.type == AST_VAR && st.rhs.sval == name){ 返回值 0; };
 如果(str_acc_escape_expr(st.rhs, name) == 1){ 返回值 0; };
 返回值 1;
 };
@@ -846,8 +854,11 @@ i = i + 1;
 };
 如果(st.type == AST_LOOP){
 如果(st.loop_cond != 空 && str_acc_escape_expr(st.loop_cond, name) == 1){ 返回值 0; };
-如果(st.loop_init != 空 && str_acc_escape_expr(st.loop_init, name) == 1){ 返回值 0; };
-如果(st.loop_step != 空 && str_acc_escape_expr(st.loop_step, name) == 1){ 返回值 0; };
+// 三段循环的初值是声明或赋值，步进可以是赋值或自增表达式。
+如果(st.loop_init != 空 && str_acc_safe_stmt(st.loop_init, name) == 0){ 返回值 0; };
+如果(st.loop_step != 空 && st.loop_step.type == AST_ASSIGN){
+如果(str_acc_safe_stmt(st.loop_step, name) == 0){ 返回值 0; };
+}又如果(st.loop_step != 空 && str_acc_escape_expr(st.loop_step, name) == 1){ 返回值 0; };
 如果(str_acc_safe_stmt(st.loop_body, name) == 0){ 返回值 0; };
 返回值 1;
 };
@@ -862,7 +873,12 @@ i = i + 1;
 如果(st.var_inits != 空){
 设 i = 0;
 假如(i < st.var_inits.长度()){
-如果(str_acc_mentions(st.var_inits.获取(i), name) == 1){ 返回值 0; };
+设 init = st.var_inits.获取(i);
+如果(st.var_names.获取(i) == name && init != 空 && init.type != AST_LITERAL){
+// 来自参数、字段或函数返回值的字符串可能仍被其他变量引用。
+如果(init.type != AST_BINARY || init.op != TOK_PLUS){ 返回值 0; };
+};
+如果(str_acc_mentions(init, name) == 1){ 返回值 0; };
 i = i + 1;
 };
 };
@@ -878,7 +894,6 @@ i = i + 1;
 };
 返回值 1;
 };
-emit("; T6DBG escape stmt type=" + st.type + " name=" + name);
 返回值 0;
 };
 声明 find_loop_counter(n, ctx){
@@ -6571,7 +6586,8 @@ n.rhs.lhs.sval == n.lhs.sval && n.rhs.rhs != 空 && n.rhs.rhs.type == AST_LITERA
 n.rhs.rhs.op == LIT_STRING){
 创建 SemLocal:sacc;
 sacc = gen_find_local(ctx.func, n.lhs.sval);
-如果(sacc != 空 && sacc.type_kind != T_INT && sacc.type_kind != T_FLOAT){
+如果(sacc != 空 && sacc.offset < -(ctx.func.nparams * 8) && sacc.address_taken == 0 &&
+   sacc.type_kind != T_INT && sacc.type_kind != T_FLOAT){
 如果(g_cur_func_body != 空 && str_acc_safe_stmt(g_cur_func_body, n.lhs.sval) == 1){
 gen_expr(n.rhs.rhs, ctx);
 emit("    mov rdx, rax  ; suffix");
@@ -8239,6 +8255,7 @@ c.temp_base = -(c.locals_bytes + 8);
 };
 设 old_silent = g_silent;
 g_silent = 1;
+g_cur_func_body = func.then_block;
 g_temp_peak = 0;
 g_try_peak = 0;
 创建 Ctx:mc;
@@ -8255,7 +8272,6 @@ mc.loop_continue = c.loop_continue;
 gen_stmt(func.then_block, mc);
 g_silent = old_silent;
 g_func_is_leaf = stmt_is_leaf(func.then_block);
-g_cur_func_body = func.then_block;
 设 temp_slots = g_temp_peak;
 如果(temp_slots < 1){ temp_slots = 1; };
 设 try_slots = 32 * g_try_peak;

@@ -7405,6 +7405,8 @@ sem_stracc_walk(n.rhs.rhs);
 返回值 0;
 };
 g_stracc_bad.设置(gl - 1, 1);
+// 赋值右侧可能把另一个全局字符串传给构造函数或保存为别名。
+sem_stracc_walk(n.rhs);
 返回值 0;
 };
 };
@@ -7429,6 +7431,10 @@ sem_stracc_walk(n.catch_block); sem_stracc_walk(n.finally_block);
 ci = 0;
 如果(n.args != 空){
 假如(ci < n.args.长度()){ sem_stracc_walk(n.args.获取(ci)); ci = ci + 1; };
+};
+ci = 0;
+如果(n.new_args != 空){
+假如(ci < n.new_args.长度()){ sem_stracc_walk(n.new_args.获取(ci)); ci = ci + 1; };
 };
 ci = 0;
 如果(n.var_inits != 空){
