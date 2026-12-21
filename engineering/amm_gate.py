@@ -55,6 +55,8 @@ CASES = (
 						'nested=2110464,0', 'kept=2110464,2000210,51330816'),
 		 max_mib=144, loops=0, disable_auto=True),
 	Case('auto_text', ('text=100000,1xxxx', 'stats=100000,0'), max_mib=64, loops=2),
+	Case('concat', ('short=416', 'long=60000,180000,中文', 'copy=前42,前42后,前42前42',
+					'mixed=7号,-12,空'), max_mib=64),
 	Case('text_buffers', ('中文',), pauses=256, max_mib=64),
 	Case('escape', ('caught=异常2', 'return=返回2', 'after=末尾3,全局3', 'stored=保留0,保留1,保留3',
 					'capture=任务0,任务3'), loops=0),

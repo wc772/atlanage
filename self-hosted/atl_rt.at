@@ -513,66 +513,48 @@
     汇编(".add_str:");
     汇编("mov rcx, [rbp - 8]");
     汇编("sub rsp, 32");
-    汇编("call atl_to_cstr");
+    汇编("call rt_concat_part");
     汇编("add rsp, 32");
-    汇编("mov [rbp - 24], rax");
+    汇编("cmp rax, 0x10000000");
+    汇编("jae .add_len_bad");
+    汇编("mov [rbp - 24], rdx");
+    汇编("mov [rbp - 40], rax");
     汇编("mov rcx, [rbp - 16]");
     汇编("sub rsp, 32");
-    汇编("call atl_to_cstr");
-    汇编("add rsp, 32");
-    汇编("mov [rbp - 32], rax");
-    汇编("mov rcx, [rbp - 24]");
-    汇编("sub rsp, 32");
-    汇编("call atl_strlen");
+    汇编("call rt_concat_part");
     汇编("add rsp, 32");
     汇编("cmp rax, 0x10000000");
     汇编("jae .add_len_bad");
-    汇编("mov [rbp - 40], rax");
-    汇编("mov rcx, [rbp - 32]");
-    汇编("sub rsp, 32");
-    汇编("call atl_strlen");
-    汇编("add rsp, 32");
-    汇编("cmp rax, 0x10000000");
-    汇编("jae .add_len_bad");
+    汇编("mov [rbp - 32], rdx");
     汇编("mov [rbp - 48], rax");
-    汇编("mov rax, [rbp - 40]");
-    汇编("add rax, [rbp - 48]");
-    汇编("add rax, 1");
-    汇编("mov rcx, rax");
+    汇编("mov rcx, [rbp - 40]");
+    汇编("add rcx, rax");
     汇编("sub rsp, 32");
-    汇编("call atl_malloc");
+    汇编("call rt_str_alloc");
     汇编("add rsp, 32");
     汇编("test rax, rax");
-    汇编("jz .add_malloc_fail");
+    汇编("jz .add_str_done");
     汇编("mov [rbp - 56], rax");
-    汇编("mov rcx, rax");
+    汇编("mov rcx, [rax + 8]");
     汇编("mov rdx, [rbp - 24]");
     汇编("mov r8, [rbp - 40]");
     汇编("sub rsp, 32");
     汇编("call atl_memcpy");
     汇编("add rsp, 32");
-    汇编("mov rcx, [rbp - 56]");
+    汇编("mov rcx, rax");
     汇编("add rcx, [rbp - 40]");
     汇编("mov rdx, [rbp - 32]");
     汇编("mov r8, [rbp - 48]");
+    汇编("inc r8");                      // 右串包含结尾的 NUL
     汇编("sub rsp, 32");
     汇编("call atl_memcpy");
     汇编("add rsp, 32");
-    汇编("mov rcx, [rbp - 56]");
-    汇编("add rcx, [rbp - 40]");
-    汇编("add rcx, [rbp - 48]");
-    汇编("mov byte [rcx], 0");
-    汇编("mov rcx, [rbp - 56]");
-    汇编("sub rsp, 32");
-    汇编("call atl_str_take");
-    汇编("add rsp, 32");
+    汇编("mov rax, [rbp - 56]");
+    汇编(".add_str_done:");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
     汇编(".add_len_bad:");
-    汇编("jmp .add_fp");                 // 超长 -> 浮点路径(与 C 侧一致)
-    汇编(".add_malloc_fail:");
-    汇编("jmp .add_fp");                 // 分配失败 -> 浮点路径(与 C 侧一致)
     汇编(".add_fp:");
     汇编("mov rcx, [rbp - 8]");
     汇编("call rt_to_double");
@@ -1705,61 +1687,83 @@
     汇编("mov rsp, rbp");
     汇编("pop rbp");
     汇编("ret");
-    汇编("; rt_str_obj: rcx=源 C 串（可 NULL）→ rax=字符串对象；缓冲走 GC 大对象区");
+    // 拼接分量：rdx 为文本地址，rax 为 UTF-8 字节数。静态串没有长度缓存。
+    汇编("rt_concat_part:");
+    汇编("test rcx, rcx");
+    汇编("jz .cp_convert");
+    汇编("cmp dword [rcx], 4");
+    汇编("jne .cp_convert");
+    汇编("mov rdx, [rcx + 8]");
+    汇编("test rdx, rdx");
+    汇编("jz .cp_convert");
+    汇编("mov eax, [rcx + 4]");
+    汇编("test eax, eax");
+    汇编("jz .cp_scan");
+    汇编("dec eax");
+    汇编("ret");
+    汇编(".cp_convert:");
+    汇编("sub rsp, 40");
+    汇编("call atl_to_cstr");
+    汇编("add rsp, 40");
+    汇编("mov rdx, rax");
+    汇编(".cp_scan:");
+    汇编("sub rsp, 40");
+    汇编("mov [rsp + 32], rdx");
+    汇编("mov rcx, rdx");
+    汇编("call atl_strlen");
+    汇编("mov rdx, [rsp + 32]");
+    汇编("add rsp, 40");
+    汇编("ret");
+    // rcx 为正文的字节数，缓冲区和长度缓存均包含结尾的 NUL。
+    汇编("rt_str_alloc:");
+    汇编("push rbp");
+    汇编("mov rbp, rsp");
+    汇编("sub rsp, 48");
+    汇编("inc rcx");
+    汇编("mov [rbp - 8], rcx");
+    汇编("add qword [s_stat_str_count], 1");
+    汇编("add [s_stat_str_bytes], rcx");
+    汇编("mov rcx, 4");
+    汇编("xor edx, edx");
+    汇编("call atl_pool_alloc");
+    汇编("test rax, rax");
+    汇编("jz .sa_ret");
+    汇编("mov [rbp - 16], rax");
+    汇编("mov rcx, [rbp - 8]");
+    汇编("call gc_alloc_big");
+    汇编("test rax, rax");
+    汇编("jz .sa_ret");
+    汇编("mov rcx, [rbp - 16]");
+    汇编("mov [rcx + 8], rax");
+    汇编("mov eax, [rbp - 8]");
+    汇编("mov [rcx + 4], eax");
+    汇编("mov rax, rcx");
+    汇编(".sa_ret:");
+    汇编("mov rsp, rbp");
+    汇编("pop rbp");
+    汇编("ret");
     汇编("rt_str_obj:");
     汇编("push rbp");
     汇编("mov rbp, rsp");
     汇编("sub rsp, 64");
-    汇编("mov [rbp - 8], rcx");
-    汇编("add qword [s_stat_str_count], 1");
     汇编("test rcx, rcx");
-    汇编("jz .so_len0");
-    汇编("sub rsp, 32");
+    汇编("jnz .so_src");
+    汇编("lea rcx, [rt_empty]");
+    汇编(".so_src:");
+    汇编("mov [rbp - 8], rcx");
     汇编("call atl_strlen");
-    汇编("add rsp, 32");
-    汇编("jmp .so_len_done");
-    汇编(".so_len0:");
-    汇编("xor eax, eax");
-    汇编(".so_len_done:");
-    汇编("mov [rbp - 16], rax");          // len
-    汇编("add qword [s_stat_str_bytes], rax");
-    汇编("add qword [s_stat_str_bytes], 1");
-    汇编("mov rcx, 4");
-    汇编("xor edx, edx");
-    汇编("sub rsp, 32");
-    汇编("call atl_pool_alloc");
-    汇编("add rsp, 32");
-    汇编("test rax, rax");
-    汇编("jz .so_ret0");
-    汇编("mov [rbp - 24], rax");          // obj
-    汇编("mov rcx, [rbp - 16]");
-    汇编("inc rcx");                        // len+1
-    汇编("sub rsp, 32");
-    汇编("call gc_alloc_big");
-    汇编("add rsp, 32");
-    汇编("test rax, rax");
-    汇编("jz .so_ret0");
-    汇编("mov [rbp - 32], rax");          // buf
+    汇编("mov [rbp - 16], rax");
     汇编("mov rcx, rax");
+    汇编("call rt_str_alloc");
+    汇编("test rax, rax");
+    汇编("jz .so_ret");
+    汇编("mov [rbp - 24], rax");
+    汇编("mov rcx, [rax + 8]");
     汇编("mov rdx, [rbp - 8]");
-    汇编("test rdx, rdx");
-    汇编("jnz .so_copy");
-    汇编("lea rdx, [rt_empty]");
-    汇编(".so_copy:");
     汇编("mov r8, [rbp - 16]");
-    汇编("inc r8");                        // len+1 含 NUL
-    汇编("sub rsp, 32");
+    汇编("inc r8");
     汇编("call atl_memcpy");
-    汇编("add rsp, 32");
-    汇编("mov rcx, [rbp - 24]");
-    汇编("mov [rcx + 8], rax");           // obj->as.s = buf
-    汇编("mov eax, [rbp - 16]");
-    汇编("inc eax");
-    汇编("mov [rcx + 4], eax");           // str_writable = len+1
-    汇编("mov rax, rcx");
-    汇编("jmp .so_ret");
-    汇编(".so_ret0:");
-    汇编("xor eax, eax");
+    汇编("mov rax, [rbp - 24]");
     汇编(".so_ret:");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
@@ -1839,10 +1843,7 @@
     汇编("mov eax, [rcx]");
     汇编("cmp eax, 4");                 // ATL_STRING
     汇编("jne .sby_zero");
-    汇编("mov rcx, [rcx + 8]");
-    汇编("test rcx, rcx");
-    汇编("jz .sby_zero");
-    汇编("call atl_strlen");
+    汇编("call rt_concat_part");
     汇编("jmp .sby_mk");
     汇编(".sby_zero:");
     汇编("xor eax, eax");
@@ -2566,6 +2567,14 @@
     汇编(".sby_idx:");
     汇编("call rt_to_int");
     汇编("mov [rbp - 32], rax");
+    // 原地追加可能只改变长度，缓冲区地址不变。按地址缓存只适用于静态串。
+    汇编("mov rcx, [rbp - 8]");
+    汇编("mov eax, [rcx + 4]");
+    汇编("test eax, eax");
+    汇编("jz .sby_static");
+    汇编("dec eax");
+    汇编("jmp .sby_have_len");
+    汇编(".sby_static:");
     汇编("mov rax, [rbp - 24]");
     汇编("cmp rax, [rt_bc_str]");
     汇编("jne .sby_len");
@@ -18390,76 +18399,56 @@
     汇编("atl_str_append_self:");
     汇编("push rbp");
     汇编("mov rbp, rsp");
-    汇编("sub rsp, 64");
-    汇编("mov [rbp - 8], rcx");           // s
+    汇编("sub rsp, 80");
+    汇编("mov [rbp - 8], rcx");
     汇编("mov [rbp - 16], rdx");
     汇编("test rcx, rcx");
     汇编("jz .asa_fallback");
-    汇编("mov eax, [rcx]");               // tag
-    汇编("cmp eax, 4");                   // ATL_STRING
+    汇编("cmp dword [rcx], 4");
     汇编("jne .asa_fallback");
-    汇编("mov eax, [rcx + 4]");           // str_writable
-    汇编("test eax, eax");
-    汇编("jz .asa_fallback");
-    汇编("mov rcx, [rbp - 16]");
-    汇编("sub rsp, 32");
-    汇编("call atl_to_cstr");
-    汇编("add rsp, 32");
-    汇编("mov [rbp - 24], rax");          // sb
-    汇编("mov rcx, [rbp - 8]");
-    汇编("mov eax, [rcx + 4]");           // str_writable = len+1(缓存)
-    汇编("sub eax, 1");                   // len
+    汇编("mov eax, [rcx + 4]");
+    汇编("dec eax");                     // 静态串的缓存值为 0，减一后按无符号数回退
     汇编("cmp eax, 0x10000000");
     汇编("jae .asa_fallback");
-    汇编("mov [rbp - 32], rax");          // la
-    汇编("mov rcx, [rbp - 24]");
-    汇编("sub rsp, 32");
-    汇编("call atl_strlen");
-    汇编("add rsp, 32");
+    汇编("mov [rbp - 32], rax");
+    汇编("mov rcx, rdx");
+    汇编("call rt_concat_part");
     汇编("cmp rax, 0x10000000");
     汇编("jae .asa_fallback");
-    汇编("mov [rbp - 40], rax");          // lb
-    汇编("mov rax, [rbp - 32]");
-    汇编("add rax, [rbp - 40]");
-    汇编("add rax, 1");                 // need = la + lb + 1 (精确需求)
-    汇编("mov r9, rax");                 // 申请量 = need 起步
-    汇编("shr r9, 1");                   // r9 = need/2
-    汇编("add r9, 32");                  // 增长因子 need*1.5 + 32
-    汇编("add rax, r9");                 // 申请量(摊还扩容, 减少 realloc 次数)
+    汇编("mov [rbp - 24], rdx");
+    汇编("mov [rbp - 40], rax");
+    汇编("add rax, [rbp - 32]");
+    汇编("inc rax");
+    汇编("mov [rbp - 48], rax");         // 所需字节数，含 NUL
     汇编("mov rcx, [rbp - 8]");
-    汇编("mov rcx, [rcx + 8]");           // s->as.s
-    汇编("sub rsp, 32");
+    汇编("mov rcx, [rcx + 8]");
+    汇编("cmp eax, [rcx - 12]");         // HDR16 中的实际容量
+    汇编("jbe .asa_copy");
+    汇编("mov rdx, rax");
+    汇编("shr rdx, 1");
+    汇编("add rdx, rax");
+    汇编("add rdx, 32");
     汇编("call gc_realloc_big");
-    汇编("add rsp, 32");
     汇编("test rax, rax");
     汇编("jz .asa_fallback");
-    汇编("mov [rbp - 48], rax");          // nb
-    汇编("mov rcx, [rbp - 48]");
+    汇编("mov rcx, rax");
+    汇编("mov rax, [rbp - 8]");
+    汇编("mov [rax + 8], rcx");
+    汇编(".asa_copy:");
     汇编("add rcx, [rbp - 32]");
     汇编("mov rdx, [rbp - 24]");
     汇编("mov r8, [rbp - 40]");
-    汇编("sub rsp, 32");
     汇编("call atl_memcpy");
-    汇编("add rsp, 32");
-    汇编("mov rcx, [rbp - 48]");
-    汇编("add rcx, [rbp - 32]");
-    汇编("add rcx, [rbp - 40]");
-    汇编("mov byte [rcx], 0");
+    汇编("mov rcx, [rbp - 40]");
+    汇编("mov byte [rax + rcx], 0");
     汇编("mov rax, [rbp - 8]");
-    汇编("mov rcx, [rbp - 48]");
-    汇编("mov [rax + 8], rcx");           // s->as.s = nb
-    汇编("mov ecx, [rbp - 32]");          // la
-    汇编("add ecx, [rbp - 40]");
-    汇编("add ecx, 1");
-    汇编("mov [rax + 4], ecx");           // str_writable = la+lb+1
-    汇编("mov rax, [rbp - 8]");           // 返回 s
+    汇编("mov ecx, [rbp - 48]");
+    汇编("mov [rax + 4], ecx");
     汇编("jmp .asa_done");
     汇编(".asa_fallback:");
     汇编("mov rcx, [rbp - 8]");
     汇编("mov rdx, [rbp - 16]");
-    汇编("sub rsp, 32");
     汇编("call atl_add");
-    汇编("add rsp, 32");
     汇编(".asa_done:");
     汇编("mov rsp, rbp");
     汇编("pop rbp");
